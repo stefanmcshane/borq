@@ -13,6 +13,7 @@ func newApplicationServerCommand(log logger.Logger, configuration Config) *cobra
 	networkFile := configuration.NetworkConfigFile
 	input := appserver.NewInput{Version: configuration.Version, Port: configuration.Port, TelemetryPort: configuration.TelemetryPort, DataDir: configuration.DataDir,
 		ManagementEnabled:  configuration.ManagementEnabled,
+		WorkloadTrustFile:  configuration.WorkloadTrustFile,
 		PrometheusQueryUrl: configuration.PrometheusQueryUrl, LokiQueryUrl: configuration.LokiQueryUrl,
 		InfrastructureEnabled: configuration.InfrastructureEnabled, ManagementKubeconfigPath: configuration.ManagementKubeconfigPath,
 		PlatformSettings: platform.Settings{ApiUrl: configuration.ApiUrl, ClusterName: configuration.ManagementClusterName, Profile: configuration.InfrastructureProfile, Namespace: platform.ManagementNamespace, OpenBaoURL: configuration.ManagementOpenBaoURL, TelemetryURL: configuration.ManagementTelemetryURL, LokiURL: configuration.ManagementLokiURL, PrometheusURL: configuration.ManagementPrometheusURL, S3Endpoint: configuration.ManagementS3Endpoint, StorageClass: configuration.InfrastructureStorageClass},
@@ -20,6 +21,16 @@ func newApplicationServerCommand(log logger.Logger, configuration Config) *cobra
 	command := &cobra.Command{
 		Use: "server", Short: "Run the application API with persistent SQLite state.", Args: cobra.NoArgs, Version: configuration.Version,
 		RunE: func(command *cobra.Command, arguments []string) error {
+			if configuration.PublicURL != "" {
+				origin, err := canonicalServerOrigin(configuration.PublicURL)
+				if err != nil {
+					return err
+				}
+				if err := validateCredentialTransport(origin); err != nil {
+					return err
+				}
+				input.PlatformSettings.BorqPublicURL = origin
+			}
 			if networkFile != "" {
 				settings, err := readNetworkSettings(networkFile, input.PlatformSettings.ClusterName)
 				if err != nil {
@@ -36,6 +47,7 @@ func newApplicationServerCommand(log logger.Logger, configuration Config) *cobra
 		},
 	}
 	command.Flags().StringVar(&input.AdminTokenFile, "admin-token-file", "", "Read the server administrator token from a private file; otherwise keep one in the data directory.")
+	command.Flags().StringVar(&input.WorkloadTrustFile, "workload-trust-file", input.WorkloadTrustFile, "JSON file containing OIDC workload deployment grants.")
 	command.Flags().IntVar(&input.Port, "port", input.Port, "HTTP listen port.")
 	command.Flags().StringVar(&networkFile, "network-config", networkFile, "Bootstrap network settings file; credentials remain in management Secrets.")
 	command.Flags().IntVar(&input.TelemetryPort, "telemetry-port", input.TelemetryPort, "Public authenticated ingestion port; administrative routes are excluded.")

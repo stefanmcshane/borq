@@ -39,6 +39,8 @@ type NewInput struct {
 	DataDir string
 	// AdminTokenFile selects an existing private bootstrap credential; empty creates DataDir/admin-token.
 	AdminTokenFile string
+	// WorkloadTrustFile contains administrator-configured OIDC deployment grants.
+	WorkloadTrustFile string
 	// RolloutTimeout bounds server-side rollout work; zero uses ten minutes.
 	RolloutTimeout time.Duration
 	// InfrastructureEnabled installs and manages deployment target components.

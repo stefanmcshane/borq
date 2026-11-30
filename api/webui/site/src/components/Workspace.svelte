@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ViewAccount from "./ViewAccount.svelte";
   import UiOrganizationDialog from "./UiOrganizationDialog.svelte";
   import ViewApplication from "./ViewApplication.svelte";
   import ViewApplications from "./ViewApplications.svelte";
@@ -26,7 +27,8 @@
         {data.Notice}
       </p>{/if}
   </div>
-  {#if data.AwaitingRole}
+  {#if data.View === "account"}<ViewAccount />
+  {:else if data.AwaitingRole}
     <section class="empty workspace-empty" aria-label="Organization access">
       <h2>Waiting for a role</h2>
       <p>

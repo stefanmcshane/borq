@@ -97,7 +97,11 @@ func (fixture oauthFixture) consent(t *testing.T, address string) string {
 		status, _, body = oauthGet(t, fixture.browser, fixture.server.URL+location)
 	}
 	assert.Equal(status, http.StatusOK)
-	assert.True(strings.Contains(body, "Example MCP client"))
+	expectedClient := "Example MCP client"
+	if parsed, err := url.Parse(address); err == nil && parsed.Query().Get("client_id") == "borq-cli" {
+		expectedClient = "Borq CLI"
+	}
+	assert.True(strings.Contains(body, expectedClient))
 	assert.True(strings.Contains(body, "team"))
 	match := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindStringSubmatch(body)
 	assert.Equal(len(match), 2)
@@ -106,6 +110,11 @@ func (fixture oauthFixture) consent(t *testing.T, address string) string {
 
 func (fixture oauthFixture) approve(t *testing.T, csrf, decision string) *url.URL {
 	t.Helper()
+	return fixture.approveTo(t, csrf, decision, "https://client.example/callback")
+}
+
+func (fixture oauthFixture) approveTo(t *testing.T, csrf, decision, callback string) *url.URL {
+	t.Helper()
 	assert := is.New(t)
 	response, err := fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{"csrf": {csrf}, "decision": {decision}})
 	assert.NoErr(err)
@@ -113,7 +122,7 @@ func (fixture oauthFixture) approve(t *testing.T, csrf, decision string) *url.UR
 	assert.Equal(response.StatusCode, http.StatusSeeOther)
 	redirect, err := url.Parse(response.Header.Get("Location"))
 	assert.NoErr(err)
-	assert.Equal(redirect.Scheme+"://"+redirect.Host+redirect.Path, "https://client.example/callback")
+	assert.Equal(redirect.Scheme+"://"+redirect.Host+redirect.Path, callback)
 	assert.Equal(redirect.Query().Get("iss"), fixture.server.URL)
 	return redirect
 }
@@ -471,4 +480,34 @@ func TestMcpOAuthPendingAdmission(t *testing.T) {
 	}
 	redirect := fixture.approve(t, csrf, "allow")
 	assert.True(redirect.Query().Get("code") != "")
+}
+
+// TestCliBrowserOAuth uses the real organization sign-in and consent flow to
+// exchange a loopback authorization code for a Borq application API credential.
+func TestCliBrowserOAuth(t *testing.T) {
+	assert := is.New(t)
+	fixture := newOAuthFixture(t)
+	const callback = "http://127.0.0.1:49152/callback"
+	resource := fixture.server.URL + "/api/v1"
+	verifier := oauth2.GenerateVerifier()
+	query := url.Values{"response_type": {"code"}, "client_id": {"borq-cli"}, "redirect_uri": {callback},
+		"resource": {resource}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)},
+		"scope": {"organization:read"}, "state": {"cli-state"}}
+	path := fixture.server.URL + "/api/auth/oauth/authorize?"
+	query.Set("redirect_uri", "https://other.example/callback")
+	status, _, _ := oauthGet(t, fixture.browser, path+query.Encode())
+	assert.Equal(status, http.StatusBadRequest)
+
+	query.Set("redirect_uri", callback)
+	csrf := fixture.consent(t, path+query.Encode())
+	redirect := fixture.approveTo(t, csrf, "allow", callback)
+	assert.Equal(redirect.Query().Get("state"), "cli-state")
+	status, result := fixture.exchange(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {"borq-cli"},
+		"redirect_uri": {callback}, "resource": {resource}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier}})
+	assert.Equal(status, http.StatusOK)
+	token, ok := result["access_token"].(string)
+	assert.True(ok && token != "")
+	handler := fixture.runtime.http.Handler
+	assert.Equal(authenticationCall(handler, http.MethodGet, fixture.server.URL+"/api/v1/organizations", "", token).Code, http.StatusOK)
+	assert.Equal(authenticationCall(handler, http.MethodPost, fixture.server.URL+"/api/mcp", "{}", token).Code, http.StatusUnauthorized)
 }

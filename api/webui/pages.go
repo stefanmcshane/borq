@@ -197,6 +197,7 @@ func (web handler) loadPage(request *http.Request, selection url.Values) (pageDa
 	titles["space-pocketid"] = "Pocket ID"
 	titles["organization-authentication"] = "Organization authentication"
 	titles["organization-members"] = "Organization members"
+	titles["account"] = "Account"
 	page := pageData{View: view, Title: titles[view], Organization: selection.Get("organization"), Cluster: selection.Get("cluster"),
 		EnvironmentEditor: environmentEditorData{Format: "fields"}}
 	principal, authenticated := apps.PrincipalFromContext(request.Context())
@@ -205,6 +206,23 @@ func (web handler) loadPage(request *http.Request, selection url.Values) (pageDa
 	page.CanConfigureOrganization = page.ManagementAdmin || organizationUiPermission(principal, apps.PermissionOrganizationConfigure)
 	if page.Title == "" {
 		return page, apiProblem{status: http.StatusNotFound, message: "This page was not found."}
+	}
+	if view == "account" {
+		if !principal.Admin {
+			page.Organization = principal.Login.Organization
+			if page.Organization != "" {
+				page.Organizations = []appapi.Organization{{Name: page.Organization, ID: principal.Login.OrganizationID}}
+			}
+		} else {
+			var err error
+			page.Organizations, err = requestApi[[]appapi.Organization](request.Context(), web.api, http.MethodGet, "/api/v1/organizations", nil)
+			if err != nil {
+				return page, err
+			}
+		}
+		page.SectionView, page.SectionTitle = view, page.Title
+		page.Location = pageUrl(view, page.Organization, "")
+		return page, nil
 	}
 	if authenticated && !principal.Admin && principal.Login.Organization != "" && len(principal.Permissions) == 0 {
 		page.AwaitingRole = true

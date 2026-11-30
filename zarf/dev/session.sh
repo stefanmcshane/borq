@@ -128,12 +128,20 @@ run() {
   set +m
   wait "$task_pid"
   task_pid=''
+  # Let the pod finish installing shared charts before the local server reconciles them.
+  echo "Waiting for management components before starting hot reload..."
+  if ! curl --fail --silent --retry 150 --retry-all-errors --retry-delay 2 --retry-max-time 300 --max-time 3 \
+    "$DEV_API_URL/api/healthz" >/dev/null; then
+    echo "Management components did not become healthy. Inspect the Borq pod logs with make logs." >&2
+    exit 1
+  fi
   export KUBECONFIG="$DEV_KUBECONFIG" BORQ_KUBECONFIG="$DEV_KUBECONFIG"
   export BORQ_MANAGEMENT_KUBECONFIG="$DEV_KUBECONFIG"
   export BORQ_MANAGEMENT_CLUSTER_NAME="$DEV_CLUSTER"
   node=$(kubectl --kubeconfig "$DEV_KUBECONFIG" get nodes -l node-role.kubernetes.io/control-plane -o 'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}')
   [ -n "$node" ] || { echo 'Development cluster has no control-plane address.' >&2; exit 1; }
   export BORQ_API_URL="http://$node:31833"
+  if [ -n "$DEV_PUBLIC_URL" ]; then export BORQ_PUBLIC_URL="$DEV_PUBLIC_URL"; fi
   export BORQ_MANAGEMENT_ENABLED=true BORQ_INFRASTRUCTURE_ENABLED=true
   export BORQ_INFRASTRUCTURE_PROFILE=dev BORQ_INFRASTRUCTURE_STORAGE_CLASS=borq-local BORQ_LOG_LEVEL=debug
   export BORQ_DATA_DIR="$DEV_DIR/data"

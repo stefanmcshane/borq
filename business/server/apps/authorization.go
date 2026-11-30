@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stefanmcshane/borq/foundations/sqlite"
 )
@@ -49,8 +50,20 @@ const (
 type Principal struct {
 	Admin       bool
 	Login       OrganizationLogin
+	Workload    WorkloadGrant
 	Permissions []Permission
 	tokenKey    string
+}
+
+// WorkloadGrant identifies a machine and the one space it may deploy to.
+type WorkloadGrant struct {
+	Name, Organization, Space, SpaceID string
+}
+
+// WorkloadCanAccessPlan checks the space and excludes plans for deleting apps.
+func (manager Manager) WorkloadCanAccessPlan(ctx context.Context, grant WorkloadGrant, id string) bool {
+	record, _, err := loadDocument[planRecord](ctx, manager.database, "plan", id)
+	return err == nil && record.DeleteApp == "" && record.Plan.Space.Organization == grant.Organization && record.Plan.Space.ID == grant.SpaceID
 }
 
 type principalContextKey struct{}
@@ -89,6 +102,12 @@ func (manager Manager) Authorize(ctx context.Context, permission Permission, org
 	if principal.Admin {
 		return nil
 	}
+	if principal.Workload.Name != "" {
+		if organization == principal.Workload.Organization && (permission == PermissionAppRead || permission == PermissionAppDeploy) {
+			return nil
+		}
+		return ErrForbidden
+	}
 	// Organization grants, including wildcard legacy grants, cannot confer
 	// installation administration or authority to create another organization.
 	switch permission {
@@ -126,12 +145,16 @@ var (
 )
 
 type apiTokenRecord struct {
+	Name        string            `json:"name,omitempty"`
+	CreatedAt   time.Time         `json:"createdAt,omitempty"`
 	Login       OrganizationLogin `json:"login"`
 	Permissions []Permission      `json:"permissions"`
 	ExpiresAt   time.Time         `json:"expiresAt"`
 }
 
 type CreateApiTokenInput struct {
+	// Name helps the owner recognize the credential without retaining its secret.
+	Name             string       `json:"name,omitempty"`
 	Permissions      []Permission `json:"permissions"`
 	ExpiresInSeconds int          `json:"expiresInSeconds"`
 }
@@ -151,6 +174,10 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 	if principal.Admin {
 		return ApiToken{}, errors.New("sign in with an organization account to create a user token")
 	}
+	input.Name = strings.TrimSpace(input.Name)
+	if utf8.RuneCountInString(input.Name) > 100 {
+		return ApiToken{}, ErrInvalid
+	}
 	if err := manager.Authorize(ctx, PermissionTokenCreate, principal.Login.Organization); err != nil {
 		return ApiToken{}, err
 	}
@@ -168,7 +195,7 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 	}
 	value := "borq_user_" + rand.Text() + rand.Text()
 	digest := sha256.Sum256([]byte(value))
-	stored := apiTokenRecord{Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires}
+	stored := apiTokenRecord{Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires}
 	write, err := documentWrite("api-token", hex.EncodeToString(digest[:]), stored, 0)
 	if err != nil {
 		return ApiToken{}, err

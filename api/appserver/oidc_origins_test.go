@@ -68,7 +68,7 @@ func TestOrganizationOidcPublicPrivateOrigins(t *testing.T) {
 					}
 				}
 				assert.True(session != nil)
-				assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, origin+"/account", "", "", session).Code, http.StatusOK)
+				assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, origin+"/api/auth/account", "", "", session).Code, http.StatusOK)
 			}
 		}
 	}

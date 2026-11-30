@@ -68,6 +68,9 @@
       height="16"
       rx="2"
     /><path d="m7 9 3 3-3 3m6 0h4" />
+  {:else if data === "eye"}<path
+      d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"
+    /><circle cx="12" cy="12" r="3" />
   {:else if data === "plus"}<path d="M12 5v14M5 12h14" />
   {:else if data === "trash"}<path
       d="M3 6h18M9 6V4h6v2m-10 0 1 14h12l1-14M10 10v6m4-6v6"

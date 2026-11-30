@@ -24,12 +24,15 @@ import (
 )
 
 func newLoginCommand() *cobra.Command {
-	server, tokenFile := "", ""
-	command := &cobra.Command{Use: "login", Short: "Authenticate the CLI with a server API token.", Args: cobra.NoArgs,
-		RunE: func(command *cobra.Command, _ []string) error { return executeLogin(command, server, tokenFile) },
+	options := loginOptions{}
+	command := &cobra.Command{Use: "login", Short: "Authenticate through a browser, with a workload identity, or with an API token.", Args: cobra.NoArgs,
+		RunE: func(command *cobra.Command, _ []string) error { return executeLogin(command, options) },
 	}
-	command.Flags().StringVar(&server, "api-url", "", "Borq API URL; defaults to the selected profile.")
-	command.Flags().StringVar(&tokenFile, "token-file", "", "Private API token or management recovery file; reads only the Borq token. Omit to enter a token privately.")
+	command.Flags().StringVar(&options.server, "api-url", "", "Borq API URL (BORQ_API_URL); defaults to the selected profile.")
+	command.Flags().StringVar(&options.tokenFile, "token-file", "", "Private API token or recovery file (BORQ_TOKEN_FILE).")
+	command.Flags().BoolVar(&options.browser, "browser", false, "Sign in through your browser (BORQ_LOGIN_BROWSER=true).")
+	command.Flags().StringVar(&options.browserScope, "scope", "", "Space-separated Borq permissions for browser login (BORQ_LOGIN_SCOPE).")
+	addWorkloadLoginFlags(command, &options.workload)
 	return command
 }
 
@@ -57,7 +60,7 @@ func newLogoutCommand() *cobra.Command {
 }
 
 func authenticationEndpoint(command *cobra.Command, server string) (string, error) {
-	if !command.Flags().Changed("api-url") {
+	if server == "" && !command.Flags().Changed("api-url") {
 		settings, err := selectedClientSettings(command)
 		if err != nil {
 			return "", err
@@ -67,21 +70,40 @@ func authenticationEndpoint(command *cobra.Command, server string) (string, erro
 	return canonicalServerOrigin(server)
 }
 
-func executeLogin(command *cobra.Command, server, tokenFile string) error {
-	endpoint, err := authenticationEndpoint(command, server)
+type loginOptions struct {
+	server, tokenFile, browserScope string
+	browser                         bool
+	workload                        workloadLoginOptions
+}
+
+func executeLogin(command *cobra.Command, options loginOptions) error {
+	options, err := loginEnvironment(command, options)
+	if err != nil {
+		return err
+	}
+	endpoint, err := authenticationEndpoint(command, options.server)
 	if err != nil {
 		return err
 	}
 	if err := validateCredentialTransport(endpoint); err != nil {
 		return err
 	}
-	var token string
-	if command.Flags().Changed("token-file") && tokenFile == "" {
+	if command.Flags().Changed("token-file") && options.tokenFile == "" {
 		return errors.New("--token-file must name a private token or management recovery file")
 	}
-	if tokenFile != "" {
-		token, err = readLoginToken(tokenFile)
-	} else {
+	machine := options.workload.configured()
+	if options.browser && machine || (options.browser || machine) && options.tokenFile != "" || !options.browser && options.browserScope != "" {
+		return errors.New("choose browser, workload, or API token login; --scope applies only to browser login")
+	}
+	var token string
+	switch {
+	case options.browser:
+		token, err = browserLogin(command, endpoint, options.browserScope)
+	case machine:
+		token, err = workloadLogin(command.Context(), endpoint, options.workload)
+	case options.tokenFile != "":
+		token, err = readLoginToken(options.tokenFile)
+	default:
 		token, err = promptLoginToken(command)
 	}
 	if err != nil {
@@ -111,7 +133,7 @@ func executeLogin(command *cobra.Command, server, tokenFile string) error {
 	if err := savePrivateCredential(path, token); err != nil {
 		return err
 	}
-	if command.Flags().Changed("api-url") {
+	if options.server != "" {
 		if err := selectLoginServer(command, endpoint); err != nil {
 			return err
 		}
@@ -120,7 +142,10 @@ func executeLogin(command *cobra.Command, server, tokenFile string) error {
 	if err != nil {
 		return err
 	}
-	return printLoginOrganizationGuidance(command, endpoint, token)
+	if !machine && !options.browser {
+		return printLoginOrganizationGuidance(command, endpoint, token)
+	}
+	return nil
 }
 
 func printLoginOrganizationGuidance(command *cobra.Command, endpoint, token string) error {

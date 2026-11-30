@@ -594,3 +594,23 @@ details[open]>.disclosure-button::after { transform: rotate(225deg); }
   .sidebar-nav:has(.spaces-tree) { flex-wrap: wrap; overflow-x: visible; }
   .spaces-tree { display: flex; flex-wrap: wrap; flex-basis: 100%; gap: 4px 12px; }
 }
+
+.auth-page { min-height: 100dvh; display: grid; place-items: center; padding: 32px 20px; }
+.auth-content { padding: 0; width: min(100%, 420px); display: grid; justify-items: center; gap: 24px; }
+.auth-card.card { width: 100%; padding: 28px; gap: 24px; }
+.auth-card h1 { font-size: 24px; font-weight: 600; letter-spacing: -.6px; }
+.auth-card .form-grid { gap: 12px; }
+.auth-card .btn { width: 100%; }
+.permission-heading { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.permission-guide { max-height: 80dvh; overflow-y: auto; }
+.permission-definitions { display: grid; gap: 18px; }
+.permission-definitions dt { font-weight: 550; }
+.permission-definitions code { display: block; font-size: 11px; color: var(--muted-foreground); font-weight: 400; margin-top: 3px; }
+.permission-definitions dd { margin: 5px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted-foreground); }
+.account-token { display: flex; align-items: start; justify-content: space-between; gap: 16px; padding: 16px 0; border-top: 1px solid var(--border); }
+.account-token>div { min-width: 0; }
+.account-token h4 { overflow-wrap: anywhere; font-size: 13px; font-weight: 550; }
+.account-token .field-help { margin-top: 5px; }
+.token-permissions { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 10px 0 0; }
+.token-created { border-color: var(--ring) !important; }
+.token-created code { overflow-wrap: anywhere; }

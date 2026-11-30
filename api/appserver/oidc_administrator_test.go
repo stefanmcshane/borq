@@ -81,8 +81,8 @@ func TestOidcAdministratorWithoutEmailVerification(t *testing.T) {
 		}
 	}
 	assert.True(session != nil)
-	assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, base+"/account", "", "", session).Code, http.StatusOK)
+	assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, base+"/api/auth/account", "", "", session).Code, http.StatusOK)
 	_, err = server.manager.PutOrganizationOidc(t.Context(), "team", apps.OrganizationOidcInput{AdminEmail: "owner@example.test", IssuerURL: provider.URL, BaseURL: base, ClientID: "borq-client", Revision: settings.Revision})
 	assert.NoErr(err)
-	assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, base+"/account", "", "", session).Code, http.StatusSeeOther)
+	assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, base+"/api/auth/account", "", "", session).Code, http.StatusUnauthorized)
 }

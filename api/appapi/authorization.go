@@ -84,7 +84,13 @@ func authorizeApiOperation(manager apps.Manager, next http.Handler, security api
 			organization = request.URL.Query().Get("organization")
 			requiredPermission = security.targetPermission
 		}
-		if !principal.Admin {
+		if principal.Workload.Name != "" {
+			if !allowsWorkloadOperation(manager, request, principal.Workload, operation) {
+				writeAuthorizationProblem(writer, apps.ErrForbidden)
+				return
+			}
+			organization = principal.Workload.Organization
+		} else if !principal.Admin {
 
 			if operation == "ListOrganizations" {
 				organization = principal.Login.Organization
@@ -124,6 +130,25 @@ func authorizeApiOperation(manager apps.Manager, next http.Handler, security api
 		}
 		next.ServeHTTP(writer, request)
 	})
+}
+
+func allowsWorkloadOperation(manager apps.Manager, request *http.Request, grant apps.WorkloadGrant, operation string) bool {
+	ctx := request.Context()
+	switch operation {
+	case "PostPlan", "ListApps":
+		if request.PathValue("organization") != grant.Organization || request.PathValue("space") != grant.Space {
+			return false
+		}
+		space, err := manager.GetSpace(ctx, grant.Organization, grant.Space)
+		return err == nil && space.ID == grant.SpaceID
+	case "GetPlan", "ApplyPlan":
+		return manager.WorkloadCanAccessPlan(ctx, grant, request.PathValue("plan"))
+	case "GetOperation":
+		rollout, err := manager.GetOperation(ctx, request.PathValue("operation"))
+		return err == nil && rollout.SpaceID == grant.SpaceID
+	default:
+		return false
+	}
 }
 
 func IsJobRestoreCheckRequest(request *http.Request) bool {

@@ -95,6 +95,8 @@ test(
       }
       browser = await chromium.launch({
         headless: true,
+        // Exercise the same history cache that can retain a one-time token in production.
+        ignoreDefaultArgs: ["--disable-back-forward-cache"],
         executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
       });
       page = await browser.newPage();

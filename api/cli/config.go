@@ -14,6 +14,8 @@ type Config struct {
 	Version string
 	// NetworkConfigFile contains non-secret networking settings mounted by bootstrap.
 	NetworkConfigFile string `env:"BORQ_NETWORK_CONFIG_FILE"`
+	// WorkloadTrustFile selects the server's OIDC workload trust rules.
+	WorkloadTrustFile string `env:"BORQ_WORKLOAD_TRUST_FILE"`
 	// TailscaleClientID identifies the operator's bootstrap OAuth application.
 	TailscaleClientID string `env:"BORQ_TAILSCALE_CLIENT_ID"`
 	// TailscaleClientSecret is accepted only at the bootstrap boundary.
@@ -26,7 +28,9 @@ type Config struct {
 	LokiQueryUrl string `env:"BORQ_LOKI_QUERY_URL"`
 	// ApiUrl is the management API address used to default managed service endpoints.
 	ApiUrl string `env:"BORQ_API_URL"`
-	Port   int
+	// PublicURL is the server's browser origin when a reverse proxy terminates TLS.
+	PublicURL string `env:"BORQ_PUBLIC_URL"`
+	Port      int
 	// TelemetryPort serves authenticated ingestion independently of the private API.
 	TelemetryPort         int `env:"BORQ_TELEMETRY_PORT"`
 	DataDir               string
@@ -61,9 +65,10 @@ type Config struct {
 // where a variable is not set.
 func Load() (Config, error) {
 	cfg := Config{
-		Port:          7833,
-		TelemetryPort: 7834,
-		DataDir:       "/var/lib/borq",
+		WorkloadTrustFile: os.Getenv("BORQ_WORKLOAD_TRUST_FILE"),
+		Port:              7833,
+		TelemetryPort:     7834,
+		DataDir:           "/var/lib/borq",
 	}
 	if value, ok := os.LookupEnv("BORQ_TELEMETRY_PORT"); ok {
 		port, err := strconv.Atoi(strings.TrimSpace(value))
@@ -115,6 +120,7 @@ func Load() (Config, error) {
 		{"BORQ_CLOUDFLARE_API_TOKEN", &cfg.CloudflareApiToken},
 		{"BORQ_MANAGEMENT_S3_ENDPOINT", &cfg.ManagementS3Endpoint},
 		{"BORQ_API_URL", &cfg.ApiUrl},
+		{"BORQ_PUBLIC_URL", &cfg.PublicURL},
 		{"BORQ_PROMETHEUS_QUERY_URL", &cfg.PrometheusQueryUrl},
 		{"BORQ_LOKI_QUERY_URL", &cfg.LokiQueryUrl},
 		{"BORQ_INFRASTRUCTURE_PROFILE", &cfg.InfrastructureProfile},

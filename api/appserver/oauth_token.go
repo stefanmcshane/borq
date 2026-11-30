@@ -30,7 +30,7 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 	origin, err := auth.oauthOrigin(request.Context(), request)
 	verifier := values.Get("code_verifier")
 	challenge := sha256.Sum256([]byte(verifier))
-	if !ok || !time.Now().Before(code.expires) || err != nil || code.authorization.resource != origin+"/api/mcp" ||
+	if !ok || !time.Now().Before(code.expires) || err != nil || code.authorization.resource != origin+oauthResourcePath(code.authorization.client.ID) ||
 		values.Get("resource") != code.authorization.resource || values.Get("client_id") != code.authorization.client.ID ||
 		values.Get("redirect_uri") != code.authorization.redirect || len(verifier) < 43 || len(verifier) > 128 ||
 		strings.Trim(verifier, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~") != "" ||
@@ -43,29 +43,33 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 	delegator.Permissions = append(slices.Clone(delegator.Permissions), apps.PermissionTokenCreate)
 	ctx := apps.WithPrincipal(request.Context(), delegator)
 	if auth.manager.Authorize(ctx, apps.PermissionTokenCreate, code.principal.Login.Organization) != nil {
-		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Token creation permission changed. Connect your MCP client again.")
+		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Token creation permission changed. Start sign-in again.")
 		return
 	}
 	for _, scope := range code.principal.Permissions {
 		if auth.manager.Authorize(ctx, scope, code.principal.Login.Organization) != nil {
-			oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization permissions changed. Connect your MCP client again.")
+			oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization permissions changed. Start sign-in again.")
 			return
 		}
 	}
-	value := "borq_mcp_" + oidcRandom() + oidcRandom()
+	prefix, event := "borq_mcp_", "mcp_oauth_token_issued"
+	if code.authorization.client.ID == cliOAuthClient {
+		prefix, event = "borq_cli_", "cli_oauth_token_issued"
+	}
+	value := prefix + oidcRandom() + oidcRandom()
 	auth.oauth.mutex.Lock()
 	auth.oauth.expire()
 	if len(auth.oauth.tokens) >= 1024 {
 		auth.oauth.mutex.Unlock()
-		oauthProblem(writer, request, http.StatusServiceUnavailable, "token", "temporarily_unavailable", "Too many active MCP tokens. Retry after existing tokens expire.")
+		oauthProblem(writer, request, http.StatusServiceUnavailable, "token", "temporarily_unavailable", "Too many active OAuth tokens. Retry after existing tokens expire.")
 		return
 	}
 	// Keep issuance within the same capacity check, and reuse durable token
-	// revocation and queued-operation authorization behind the MCP-only handle.
+	// revocation and queued-operation authorization behind the resource-bound handle.
 	token, err := auth.manager.CreateApiToken(ctx, apps.CreateApiTokenInput{Permissions: code.principal.Permissions, ExpiresInSeconds: 3600})
 	if err != nil {
 		auth.oauth.mutex.Unlock()
-		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization access changed. Connect your MCP client again.")
+		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization access changed. Start sign-in again.")
 		return
 	}
 	auth.oauth.tokens[sha256.Sum256([]byte(value))] = oauthAccess{credential: token.Token, resource: code.authorization.resource, expires: token.ExpiresAt}
@@ -74,7 +78,7 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 	for index, permission := range code.principal.Permissions {
 		scopeNames[index] = string(permission)
 	}
-	slog.InfoContext(request.Context(), "mcp_oauth_token_issued", "method", request.Method, "path", request.URL.Path, "status", http.StatusOK)
+	slog.InfoContext(request.Context(), event, "method", request.Method, "path", request.URL.Path, "status", http.StatusOK)
 	oauthJSON(writer, struct {
 		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
@@ -84,14 +88,24 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 }
 
 func (auth *authentication) oauthAuthenticate(request *http.Request, token string) (apps.Principal, bool) {
-	if request.URL.Path != "/api/mcp" || !strings.HasPrefix(token, "borq_mcp_") || len(token) > 128 {
+	path := request.URL.Path
+	var resourcePath string
+	switch {
+	case path == "/api/mcp" && strings.HasPrefix(token, "borq_mcp_"):
+		resourcePath = "/api/mcp"
+	case (strings.HasPrefix(path, "/api/v1/") || path == "/api/auth/session") && strings.HasPrefix(token, "borq_cli_"):
+		resourcePath = "/api/v1"
+	default:
+		return apps.Principal{}, false
+	}
+	if len(token) > 128 {
 		return apps.Principal{}, false
 	}
 	auth.oauth.mutex.Lock()
 	access, ok := auth.oauth.tokens[sha256.Sum256([]byte(token))]
 	auth.oauth.mutex.Unlock()
 	origin, err := auth.oauthOrigin(request.Context(), request)
-	if !ok || err != nil || access.resource != origin+"/api/mcp" || !time.Now().Before(access.expires) {
+	if !ok || err != nil || access.resource != origin+resourcePath || !time.Now().Before(access.expires) {
 		return apps.Principal{}, false
 	}
 	principal, err := auth.manager.AuthenticateApiToken(request.Context(), access.credential)

@@ -156,7 +156,7 @@ func TestReleaseOidc(t *testing.T) {
 				}
 			}
 			assert.True(session != nil && session.Secure && session.HttpOnly)
-			assert.Equal(call(http.MethodGet, "/account", nil, session).StatusCode, http.StatusOK)
+			assert.Equal(call(http.MethodGet, "/api/auth/account", nil, session).StatusCode, http.StatusOK)
 		})
 	}
 }

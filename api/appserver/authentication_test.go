@@ -121,7 +121,7 @@ func TestOrganizationLoginSelector(t *testing.T) {
 	response = authenticationCall(server.http.Handler, http.MethodGet, base+"/login", "", "")
 	assert.Equal(response.Code, http.StatusOK)
 	page := response.Body.String()
-	assert.True(strings.Contains(page, `<select class="input" name="organization" required id="organization">`))
+	assert.True(strings.Contains(page, `name="organization" required id="organization"`))
 	alpha, zulu := strings.Index(page, `<option value="alpha"`), strings.Index(page, `<option value="zulu"`)
 	assert.True(alpha >= 0 && zulu > alpha)
 	for _, private := range []string{"unconfigured", "owner@example.test", "private-client-secret", "borq-client", provider.URL} {
@@ -235,9 +235,36 @@ func TestOrganizationLoginAcrossUiApiAndMcp(t *testing.T) {
 	}
 	assert.True(sessionCookie != nil)
 	account := authenticationCall(server.http.Handler, http.MethodGet, base+"/account", "", "", sessionCookie)
+	assert.Equal(account.Code, http.StatusSeeOther)
+	assert.True(strings.Contains(account.Header().Get("Location"), "view=account"))
+	// Browser account forms return the secret once, list safe metadata, and
+	// enforce the same-origin boundary before accepting a revocation.
+	form := url.Values{"name": {"Laptop CLI"}, "permissions": {"app:read", "organization:read"}}
+	created := authenticationCall(server.http.Handler, http.MethodPost, base+"/account/tokens", form.Encode(), "", sessionCookie)
+	assert.Equal(created.Code, http.StatusOK)
+	assert.Equal(created.Header().Get("Cache-Control"), "no-store")
+	var accountToken apps.ApiToken
+	assert.NoErr(json.Unmarshal(created.Body.Bytes(), &accountToken))
+	account = authenticationCall(server.http.Handler, http.MethodGet, base+"/api/auth/account", "", "", sessionCookie)
 	assert.Equal(account.Code, http.StatusOK)
-	assert.True(strings.Contains(account.Body.String(), `value="organization:read,cluster:read,space:read,app:read"`))
-	assert.True(!strings.Contains(account.Body.String(), "cluster:link"))
+	assert.True(!strings.Contains(account.Body.String(), accountToken.Token))
+	var accountData struct {
+		Tokens []apps.ApiTokenSummary `json:"tokens"`
+	}
+	assert.NoErr(json.Unmarshal(account.Body.Bytes(), &accountData))
+	assert.Equal(len(accountData.Tokens), 1)
+	revokePath := base + "/api/auth/account/tokens/" + accountData.Tokens[0].ID + "/revoke"
+	crossOrigin := httptest.NewRequest(http.MethodPost, revokePath, nil)
+	crossOrigin.AddCookie(sessionCookie)
+	crossOrigin.Header.Set("Origin", "https://foreign.test")
+	rejected := httptest.NewRecorder()
+	server.http.Handler.ServeHTTP(rejected, crossOrigin)
+	assert.Equal(rejected.Code, http.StatusForbidden)
+	assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, base+"/api/v1/organizations", "", accountToken.Token).Code, http.StatusOK)
+	assert.Equal(authenticationCall(server.http.Handler, http.MethodPost, revokePath, "", "", sessionCookie).Code, http.StatusNoContent)
+	assert.Equal(authenticationCall(server.http.Handler, http.MethodGet, base+"/api/v1/organizations", "", accountToken.Token).Code, http.StatusUnauthorized)
+	empty := authenticationCall(server.http.Handler, http.MethodPost, base+"/account/tokens", url.Values{"name": {"Missing permissions"}}.Encode(), "", sessionCookie)
+	assert.Equal(empty.Code, http.StatusBadRequest)
 	response = authenticationCall(server.http.Handler, http.MethodGet, base+"/api/ui/page?organization=team", "", "", sessionCookie)
 	assert.Equal(response.Code, http.StatusOK)
 	assert.True(!strings.Contains(response.Body.String(), `"name":"other"`))
@@ -340,10 +367,9 @@ func TestOrganizationLoginAcrossUiApiAndMcp(t *testing.T) {
 	assert.Equal(response.Code, http.StatusForbidden)
 	response = authenticationCall(server.http.Handler, http.MethodGet, base+"/api/ui/page?organization=team", "", "", sessionCookie)
 	assert.Equal(response.Code, http.StatusForbidden)
-	account = authenticationCall(server.http.Handler, http.MethodGet, base+"/account", "", "", sessionCookie)
+	account = authenticationCall(server.http.Handler, http.MethodGet, base+"/api/auth/account", "", "", sessionCookie)
 	assert.Equal(account.Code, http.StatusOK)
-	assert.True(!strings.Contains(account.Body.String(), `action="/account/tokens"`))
-	assert.True(strings.Contains(account.Body.String(), "token:create permission"))
+	assert.True(strings.Contains(account.Body.String(), `"canCreate":false`))
 	response = authenticationCall(server.http.Handler, http.MethodPost, base+"/api/auth/logout", "", "", sessionCookie)
 	assert.Equal(response.Code, http.StatusOK)
 	assert.Equal(response.Header().Get("Cache-Control"), "no-store")

@@ -60,6 +60,28 @@ export async function verifyOrganizationMembers({ page, origin, api, issuer }) {
       name: "Create role",
       exact: true,
     });
+    await creation
+      .getByRole("button", { name: "Explain permissions", exact: true })
+      .click();
+    const guide = page.getByRole("dialog", {
+      name: "Permission overview",
+      exact: true,
+    });
+    await guide.waitFor();
+    await guide
+      .getByText(
+        "Read secret values and environment variables. This can expose sensitive credentials.",
+        { exact: true },
+      )
+      .waitFor();
+    await page.keyboard.press("Escape");
+    await guide.waitFor({ state: "hidden" });
+    await creation
+      .getByRole("button", { name: "Explain permissions", exact: true })
+      .click();
+    await guide
+      .getByRole("button", { name: "Close permission overview", exact: true })
+      .click();
     await creation.getByLabel("Role name", { exact: true }).fill("Viewer");
     for (const permission of [
       "organization:read",

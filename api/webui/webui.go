@@ -74,6 +74,7 @@ func NewHandler(api http.Handler) (http.Handler, error) {
 	mux.HandleFunc("GET /", func(writer http.ResponseWriter, request *http.Request) {
 		name := strings.TrimPrefix(request.URL.Path, "/")
 		if name == "" {
+			writer.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 			writer.Header().Set("Cache-Control", "no-cache")
 			static.ServeHTTP(writer, request)
 			return

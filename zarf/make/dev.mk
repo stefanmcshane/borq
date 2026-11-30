@@ -9,11 +9,13 @@ DEV_DETACH ?= 0
 DEV_HTTP_PORT ?= 8080
 DEV_HTTPS_PORT ?= 18443
 DEV_API_PORT ?= 7833
+DEV_PUBLIC_URL ?=
 DEV_API_URL := http://localhost:$(DEV_API_PORT)
 DEV_BORQ := $(DEV_DIR)/borq
 DEV_KUBECONFIG := $(DEV_DIR)/kubeconfig
 
 export DEV_CLUSTER DEV_ORGANIZATION DEV_SPACE DEV_PROFILE DEV_DIR DEV_DETACH DEV_HTTP_PORT DEV_HTTPS_PORT DEV_API_PORT DEV_API_URL DEV_BORQ DEV_KUBECONFIG
+export DEV_PUBLIC_URL
 
 dev: ## Bootstrap one management/target cluster and run Air + Mirrord; DEV_DETACH=1 runs in background.
 	@$(GO_TEST_ENV) bash zarf/dev/session.sh start
@@ -55,16 +57,19 @@ _dev-bootstrap: build-ui
 	printf '%s\n' "$$image" > "$(DEV_DIR)/image.ref"
 	bash zarf/dev/create-cluster.sh "$(K3D)" "$(DEV_CLUSTER)" "$(DEV_KUBECONFIG)" "$(DEV_HTTP_PORT)" "$(DEV_HTTPS_PORT)" "$(DEV_API_PORT)"
 	"$(DEV_BORQ)" management bootstrap "$(DEV_CLUSTER)" --kubeconfig "$(DEV_KUBECONFIG)" --development \
-		--api-url "$(DEV_API_URL)" --server-image "$$(cat "$(DEV_DIR)/image.ref")" \
+		--server-image "$$(cat "$(DEV_DIR)/image.ref")" \
 		--server-image-archive "$(DEV_DIR)/borq-server-linux-$$(go env GOARCH).tar"
+	@node_port="$$(kubectl --kubeconfig "$(DEV_KUBECONFIG)" -n borq-mgmt get service borq -o 'jsonpath={.spec.ports[?(@.name=="http")].nodePort}')" && \
+		if [ "$$node_port" != 31833 ]; then kubectl --kubeconfig "$(DEV_KUBECONFIG)" apply --server-side -f zarf/dev/api-service.yaml; fi
 
 # These requests run only once the local server is ready and Mirrord is stealing traffic.
 # The Air server keeps the authoritative dev database under DEV_DIR/data.
 _dev-configure:
+	"$(DEV_BORQ)" login --api-url "$(DEV_API_URL)" --token-file "$(DEV_DIR)/data/admin-token" >/dev/null
 	"$(DEV_BORQ)" org create "$(DEV_ORGANIZATION)" --api-url "$(DEV_API_URL)" >/dev/null
 	@set -e; linked_name="$(DEV_CLUSTER)"; \
 		if test -s "$(DEV_DIR)/target-cluster"; then linked_name="$$(cat "$(DEV_DIR)/target-cluster")"; fi; \
-		if ! curl --fail --silent --show-error "$(DEV_API_URL)/api/v1/organizations/$(DEV_ORGANIZATION)/clusters/$$linked_name/components" >/dev/null; then \
+		if ! "$(DEV_BORQ)" cluster components "$$linked_name" --organization "$(DEV_ORGANIZATION)" --api-url "$(DEV_API_URL)" >/dev/null; then \
 			node="$$(kubectl --kubeconfig "$(DEV_KUBECONFIG)" get nodes -l node-role.kubernetes.io/control-plane -o 'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}')"; \
 			test -n "$$node"; \
 			"$(DEV_BORQ)" cluster link "$(DEV_CLUSTER)" --kubeconfig "$(DEV_KUBECONFIG)" \

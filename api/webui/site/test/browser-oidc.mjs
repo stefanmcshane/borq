@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 
 // Browser policy permits real signed organization login and provider logout while
 // keeping recovery credentials on Borq, even when the provider is unavailable.
@@ -10,6 +11,17 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
   const providerOrigin = new URL(issuer).origin;
   const signIn = async () => {
     await loginPage.goto(origin + "/login");
+    await loginPage.waitForFunction(() =>
+      getComputedStyle(document.body).fontFamily.includes("Inter"),
+    );
+    assert.notEqual(
+      await loginPage.evaluate(
+        () =>
+          getComputedStyle(document.querySelector(".auth-card"))
+            .backgroundColor,
+      ),
+      "rgba(0, 0, 0, 0)",
+    );
     await loginPage
       .getByLabel("Organization", { exact: true })
       .selectOption("browser-team");
@@ -37,11 +49,111 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
     );
     await loginPage.goto(origin + "/account");
     await loginPage
-      .getByRole("heading", { name: "Account", exact: true })
+      .getByRole("heading", { name: "Account", exact: true, level: 2 })
       .waitFor();
   };
   try {
     await signIn();
+    await loginPage
+      .getByRole("complementary", { name: "Workspace navigation" })
+      .waitFor();
+    assert.equal(new URL(loginPage.url()).searchParams.get("view"), "account");
+    const theme = await loginPage.locator("html").getAttribute("data-theme");
+    await loginPage
+      .getByRole("button", { name: "Switch to light theme", exact: true })
+      .click();
+    assert.equal(
+      await loginPage.locator("html").getAttribute("data-theme"),
+      "light",
+    );
+    await loginPage.reload();
+    assert.equal(
+      await loginPage.locator("html").getAttribute("data-theme"),
+      "light",
+    );
+    await loginPage
+      .getByRole("button", { name: "Switch to dark theme", exact: true })
+      .click();
+    assert.equal(theme, "dark");
+    await loginPage
+      .getByRole("region", { name: "Create API token", exact: true })
+      .waitFor();
+    await loginPage
+      .getByLabel("Token name", { exact: true })
+      .fill("Browser CLI");
+    const readPermission = loginPage.getByLabel("View applications", {
+      exact: true,
+    });
+    assert.equal(await readPermission.isChecked(), true);
+    assert.equal(
+      await loginPage
+        .getByLabel("Deploy applications", { exact: true })
+        .isChecked(),
+      false,
+    );
+    await loginPage
+      .getByRole("button", { name: "Create token", exact: true })
+      .click();
+    const secret = await loginPage
+      .getByLabel("API token", { exact: true })
+      .inputValue();
+    assert.ok(
+      secret.startsWith("borq_user_"),
+      "New token must be displayed once",
+    );
+    const authorized = () =>
+      loginPage.request.get(origin + "/api/v1/organizations", {
+        headers: { Authorization: "Bearer " + secret },
+      });
+    assert.equal((await authorized()).status(), 200);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin,
+    });
+    await loginPage
+      .getByRole("button", { name: "Copy token", exact: true })
+      .click();
+    assert.ok(
+      (await loginPage.evaluate(() => navigator.clipboard.readText())) ===
+        secret,
+      "Copied token must match the displayed token",
+    );
+    const download = loginPage.waitForEvent("download");
+    await loginPage
+      .getByRole("button", { name: "Download token file", exact: true })
+      .click();
+    const downloaded = await download;
+    assert.equal(downloaded.suggestedFilename(), "borq-user.token");
+    const downloadPath = await downloaded.path();
+    assert.ok(downloadPath);
+    assert.ok(
+      (await readFile(downloadPath, "utf8")) === secret + "\n",
+      "Downloaded token must match the displayed token",
+    );
+    // Leave the document entirely, then return through browser history.
+    await loginPage.goto(origin + "/api/healthz");
+    await loginPage.goBack({ waitUntil: "commit" });
+    await loginPage
+      .getByRole("button", { name: "Revoke Browser CLI", exact: true })
+      .waitFor();
+    assert.equal(
+      await loginPage.getByLabel("API token", { exact: true }).count(),
+      0,
+    );
+    await loginPage.setViewportSize({ width: 390, height: 844 });
+    assert.equal(
+      await loginPage.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+      true,
+    );
+    await loginPage
+      .getByRole("button", { name: "Revoke Browser CLI", exact: true })
+      .click();
+    await loginPage
+      .getByText("No active API tokens.", { exact: true })
+      .waitFor();
+    assert.equal((await authorized()).status(), 401);
+    await loginPage.setViewportSize({ width: 1280, height: 800 });
     await loginPage.goto(
       origin + "/?view=organization-authentication&organization=browser-team",
     );

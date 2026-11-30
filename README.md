@@ -210,6 +210,8 @@ when creating a fresh cluster. Reusing a cluster preserves its published ports.
 Startup checks these ports before building images and reports conflicts with an
 override to use. The HTTPS default avoids the older app test cluster's port 8443.
 `DEV_API_PORT` overrides the host API port, which defaults to 7833.
+If a reverse proxy exposes dev over HTTPS, set `DEV_PUBLIC_URL` to that origin
+to enable browser login there.
 Use the same overrides for subsequent `make logs`, `make kubeconfig`, `make k9s`, `make dev-stop`, and `make dev-kill`.
 For `MK`, set overrides on the prefix, for example `DEV_DIR=tmp/custom MK k9s`.
 For CLI development, use `go run ./cmd/borq ...` from another terminal so commands
@@ -1257,6 +1259,19 @@ Borq remains signed out; administrator-token sessions sign out locally. Provider
 without a logout endpoint also use local sign-out. Borq does not receive
 back-channel logout notifications; leave that provider setting empty.
 
+To use the CLI with your organization account, open a browser sign-in from the terminal.
+
+```sh
+borq login --browser --api-url https://borq.example.com
+```
+
+Approve the CLI's requested permissions in the browser. The CLI requests
+`app:read` and `app:deploy` by default. Use `--scope 'organization:read app:read'`
+to request different permissions. Your account needs `token:create` and each
+requested permission. Use the Borq URL configured for organization sign-in.
+You can set `BORQ_LOGIN_BROWSER=true`, `BORQ_LOGIN_SCOPE`, and `BORQ_API_URL`
+instead of passing flags.
+
 To use the CLI with a saved token file:
 
 ```sh
@@ -1288,6 +1303,57 @@ with `chmod 600 borq-user.token` before CLI login. The download expires within
 one hour and cannot outlive the verified OIDC identity. The token API accepts
 lifetimes of up to 24 hours, also limited by that identity's expiry. The bootstrap
 admin token remains available for server setup and recovery.
+
+### Deploy with an OIDC workload
+
+Create a JSON trust file on the Borq server and start it with `borq server
+--workload-trust-file /path/to/workloads.json`. You can also set
+`BORQ_WORKLOAD_TRUST_FILE` on the server. Each rule grants a workload access to
+plan and apply apps and check rollouts in one existing space.
+For a Kubernetes installation, mount the file in the Borq server container and
+set `BORQ_WORKLOAD_TRUST_FILE` to the mounted path.
+
+```json
+[
+  {
+    "name": "release",
+    "issuer": "https://id.example.com",
+    "audience": "https://borq.example.com",
+    "subject": "release-client",
+    "claims": { "client_id": "release-client" },
+    "organization": "example",
+    "space": "production"
+  }
+]
+```
+
+Configure the issuer to issue a signed JWT for an audience dedicated to Borq.
+Set `subject` to the issuer's `sub` value for the workload. The optional
+`claims` object adds exact matches for signed string claims. Match the claims
+your issuer uses to identify the workload. Restart Borq to reload rules and
+revoke active workload tokens. Borq checks the assertion's expiry at login.
+The resulting Borq token has its own 30-minute lifetime, so a short-lived
+assertion can still authorize a job that waits for a rollout.
+
+For OAuth client credentials, set `BORQ_OIDC_CLIENT_SECRET` in your CI secret
+store and run:
+
+```sh
+borq login --api-url https://borq.example.com --workload release \
+  --oidc-issuer https://id.example.com --oidc-client-id release-client \
+  --oidc-resource https://borq.example.com
+borq apply -f apps.yaml --organization example --space production --wait
+```
+
+The issuer must support the client credentials grant and return a signed JWT
+access token. Use `--oidc-scope`, `--oidc-resource`, or `--oidc-audience` as
+required by your issuer. The `--oidc-client-secret` flag is also available.
+If CI obtains a signed assertion itself, pass `--oidc-token-file` with a
+private file, `--oidc-token`, or `BORQ_OIDC_TOKEN` instead of client credentials.
+
+Every workload login flag has an environment variable. Run `borq login --help`
+for the names. An explicit flag takes precedence over its environment variable.
+The CLI saves the short-lived Borq token in its local credential store.
 
 In **Admin → Members**, create reusable organization roles and assign them to
 signed-in members. Permissions belong to roles; a member receives the union of

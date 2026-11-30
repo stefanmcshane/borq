@@ -34,6 +34,7 @@ func TestManagementShellAndRefresh(t *testing.T) {
 		response, err := server.Client().Get(server.URL + "/" + query)
 		assert.NoErr(err)
 		assert.Equal(response.StatusCode, http.StatusOK)
+		assert.Equal(response.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'")
 		assert.True(strings.HasPrefix(response.Header.Get("Content-Type"), "text/html"))
 		body, err := io.ReadAll(response.Body)
 		assert.NoErr(err)
