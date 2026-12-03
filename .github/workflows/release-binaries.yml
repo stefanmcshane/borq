@@ -1,19 +1,26 @@
-name: Release binaries
+name: Release binaries and Docker images
 
 on:
   push:
     tags:
       - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag whose Docker image should be published
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-binaries-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -60,3 +67,87 @@ jobs:
             gh release create "$RELEASE_TAG" "${release_flags[@]}"
           fi
           gh release upload "$RELEASE_TAG" dist/release/*.tar.gz dist/release/checksums.txt --clobber
+
+  docker:
+    name: Publish Docker image
+    needs: release
+    if: ${{ always() && !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      IMAGE_REPO: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Verify release tag
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/webui/site/package-lock.json
+      - name: Download verified Linux release binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          mkdir -p tmp/release-packages/linux
+          gh release download "$RELEASE_TAG" --dir tmp/release-packages \
+            --pattern "borq_${version}_linux_amd64.tar.gz" --pattern checksums.txt
+          cd tmp/release-packages
+          test "$(tar -tzf "borq_${version}_linux_amd64.tar.gz")" = borq
+          sha256sum --check --ignore-missing checksums.txt
+          tar -xzf "borq_${version}_linux_amd64.tar.gz" -C linux
+          test "$(linux/borq --version)" = "borq $version"
+      - name: Set up Docker builder
+        run: docker buildx create --name borq-release --driver docker-container --use
+      - name: Verify Docker image and bundled tools
+        run: |
+          set -euo pipefail
+          make test-backup-release-image \
+            GOFLAGS="-ldflags=-X=main.version=${RELEASE_TAG#v}" \
+            RELEASE_SMOKE_BUILD_FLAGS='--builder borq-release --load'
+          test "$(docker run --rm borq-backup-smoke:local --version)" = "borq ${RELEASE_TAG#v}"
+          docker run --rm --entrypoint /usr/local/bin/goose borq-backup-smoke:local --version
+          cp tmp/release-packages/linux/borq tmp/backup-release-image/linux/amd64/borq
+      - name: Build Linux ARM64 binary
+        run: |
+          set -euo pipefail
+          make build IMAGE_TAG="${RELEASE_TAG#v}" GOOS=linux GOARCH=arm64
+          mkdir -p tmp/backup-release-image/linux/arm64
+          cp dist/borq tmp/backup-release-image/linux/arm64/borq
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish multi-architecture Docker image
+        run: |
+          set -euo pipefail
+          image_tags=(--tag "$IMAGE_REPO:${RELEASE_TAG#v}")
+          if [[ "$RELEASE_TAG" != *-* && "$GITHUB_EVENT_NAME" == push ]]; then
+            image_tags+=(--tag "$IMAGE_REPO:latest")
+          fi
+          docker buildx build --builder borq-release --platform linux/amd64,linux/arm64 \
+            "${image_tags[@]}" --file zarf/Dockerfile \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --label "org.opencontainers.image.version=${RELEASE_TAG#v}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --metadata-file tmp/release-image-metadata.json --push tmp/backup-release-image
+      - name: Verify published Docker image
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE_REPO:${RELEASE_TAG#v}"
+          test "$(docker run --rm --pull=always --platform linux/amd64 "$IMAGE_REPO:${RELEASE_TAG#v}" --version)" = "borq ${RELEASE_TAG#v}"
