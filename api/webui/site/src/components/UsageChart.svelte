@@ -4,12 +4,13 @@
   export let data: usageChart;
 </script>
 
-{#key data}
-  <section class="card usage-card">
-    <header>
-      <h3>{data.Title}</h3>
-      <span class="field-help">{data.Unit}</span>
-    </header>
+<section class="card usage-card">
+  <header>
+    <h3>{data.Title}</h3>
+    <span class="field-help">{data.Unit}</span>
+  </header>
+  <slot name="controls" />
+  {#key data}
     {#if truth(data.Samples)}<div class="usage-reading">
         <strong>{data.Latest}</strong><span
           >{data.Unit} <small>latest recorded</small></span
@@ -99,5 +100,5 @@
             </li>{/each}
         </ol>
       </details>{/if}
-  </section>
-{/key}
+  {/key}
+</section>

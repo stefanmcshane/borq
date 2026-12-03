@@ -150,7 +150,7 @@ func TestApplicationMonitoringPanels(t *testing.T) {
 				if history == "12h" {
 					step = 300
 				}
-				assert.NoErr(json.NewEncoder(writer).Encode(appapi.AppMetrics{Start: start, End: start.Add(duration), StepSeconds: step, CPUCores: []appapi.MetricSample{{Timestamp: start, Value: 0.25}}, MemoryBytes: []appapi.MetricSample{{Timestamp: start, Value: 128 * 1024 * 1024}}}))
+				assert.NoErr(json.NewEncoder(writer).Encode(appapi.AppMetrics{Start: start, End: start.Add(duration), StepSeconds: step, CPUCores: []appapi.MetricSample{{Timestamp: start, Value: 0.25}}, MemoryBytes: []appapi.MetricSample{{Timestamp: start, Value: 128 * 1024 * 1024}}, Network: &appapi.NetworkMetrics{LatencySeconds: []appapi.MetricSample{{Timestamp: start, Value: 0.025}}, RequestsByPath: []appapi.PathMetrics{{Path: "/users/<script>", RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 2}}}}}}))
 			}))
 			assert.NoErr(err)
 			response := httptest.NewRecorder()
@@ -185,6 +185,14 @@ func TestApplicationMonitoringPanels(t *testing.T) {
 			assert.Equal(data.Cpu.Unit, "mCPU")
 			assert.Equal(data.Memory.Latest, "128.0")
 			assert.Equal(data.Memory.Unit, "MiB")
+			assert.Equal(data.Network.Enabled, !input.space)
+			if !input.space {
+				assert.Equal(data.Network.Latency.Latest, "25.0")
+				assert.Equal(data.Network.Latency.Unit, "ms")
+				assert.Equal(data.Network.Paths[0].Path, "/users/<script>")
+				assert.Equal(data.Network.Paths[0].Chart.Latest, "2.0")
+				assert.Equal(data.Network.Paths[0].Chart.Unit, "req/s")
+			}
 
 		})
 	}

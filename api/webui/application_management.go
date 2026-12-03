@@ -54,6 +54,26 @@ type applicationPanelData struct {
 	Endpoint string
 	// Cpu and Memory present aggregate metrics with consistent units.
 	Cpu, Memory usageChart
+	// Network reuses the resource charts for Traefik request duration and per-path rates.
+	Network applicationNetworkData
+}
+
+type applicationNetworkData struct {
+	// Enabled limits traffic charts to application monitoring panels.
+	Enabled bool
+	// Latency and Requests use the same units, samples and lifecycle markers as resource charts.
+	Latency, Requests usageChart
+	// Paths supplies individual URL histories for the path selector.
+	Paths []applicationPathChart
+	// Notice explains collection issues without hiding CPU or memory.
+	Notice string
+}
+
+type applicationPathChart struct {
+	// Path is the untrusted URL path, rendered as text by the chart controls.
+	Path string
+	// Chart holds the request rate for this path.
+	Chart usageChart
 }
 
 type usageChart struct {
@@ -157,6 +177,18 @@ func (web handler) applicationPanel(writer http.ResponseWriter, request *http.Re
 		metrics, err = requestApi[appapi.AppMetrics](request.Context(), web.api, http.MethodGet, base+"/metrics?"+query.Encode(), nil)
 		data.Cpu = makeUsageChart("CPU usage", "mCPU", metrics.CPUCores, 1000, metrics)
 		data.Memory = makeUsageChart("Memory usage", "MiB", metrics.MemoryBytes, 1.0/(1024*1024), metrics)
+		if data.Endpoint == "/api/ui/application" {
+			data.Network.Enabled = true
+			data.Network.Requests = makeUsageChart("Requests per path", "req/s", nil, 1, metrics)
+			data.Network.Latency = makeUsageChart("Network latency", "ms", nil, 1000, metrics)
+			if metrics.Network != nil {
+				data.Network.Latency = makeUsageChart("Network latency", "ms", metrics.Network.LatencySeconds, 1000, metrics)
+				data.Network.Notice = metrics.Network.Notice
+				for _, path := range metrics.Network.RequestsByPath {
+					data.Network.Paths = append(data.Network.Paths, applicationPathChart{Path: path.Path, Chart: makeUsageChart("Requests per path", "req/s", path.RequestsPerSecond, 1, metrics)})
+				}
+			}
+		}
 		data.EventsNotice = metrics.EventsNotice
 	case "logs":
 		query.Set("limit", "200")

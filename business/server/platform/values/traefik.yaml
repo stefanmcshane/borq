@@ -25,9 +25,24 @@ resources:
 
 metrics:
   prometheus:
+    addRoutersLabels: true
     service:
       enabled: true
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9100"
         prometheus.io/path: /metrics
+
+# Per-URL counters are derived locally; headers and query strings never enter access logs.
+accessLog:
+  enabled: true
+  format: json
+  fields:
+    defaultMode: drop
+    names:
+      RouterName: keep
+      RequestPath: keep
+    headers:
+      defaultMode: drop
+    queryParameters:
+      defaultMode: drop

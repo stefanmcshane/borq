@@ -1,0 +1,81 @@
+package apps
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/matryer/is"
+)
+
+// TestNetworkMetrics owns application traffic scoping, labeled URL histories,
+// bounded path selection and network failures independent of resource usage.
+func TestNetworkMetrics(t *testing.T) {
+	for _, unavailable := range []bool{false, true} {
+		t.Run(fmt.Sprint(unavailable), func(t *testing.T) {
+			assert := is.New(t)
+			queries := []string{}
+			backend := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				query := request.URL.Query().Get("query")
+				queries = append(queries, query)
+				assert.Equal(request.URL.Query().Get("step"), "30")
+				if unavailable {
+					writer.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if strings.Contains(query, "borq_traefik_requests_total") {
+					_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"path":"/users/123"},"values":[[1792803600,"2"]]},{"metric":{"path":"/users/456"},"values":[[1792803600,"1"]]}]}}`)
+					return
+				}
+				_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[1792803600,"0.025"],[1792803630,"NaN"]]}]}}`)
+			}))
+			defer backend.Close()
+			manager, err := NewManager(context.Background(), NewInput{DatabasePath: filepath.Join(t.TempDir(), "state.sqlite"), PrometheusQueryUrl: backend.URL})
+			assert.NoErr(err)
+			defer func() { assert.NoErr(manager.Close()) }()
+			start := time.Date(2026, 10, 24, 1, 0, 0, 0, time.UTC)
+			stored := spaceRecord{Space: Space{Organization: "acme", Cluster: "production", Namespace: "borq-012345678901234567890123"}}
+			application := App{Name: "web", Ingresses: []Ingress{{Name: "public", Host: "web.test", Path: "/"}}}
+			metrics := Metrics{Start: start, End: start.Add(time.Hour), StepSeconds: 30}
+			result := manager.applicationNetworkMetrics(context.Background(), stored, application, metrics)
+			for _, query := range queries {
+				assert.True(strings.Contains(query, `borq_cluster="`+stableId("acme/production")+`"`))
+				assert.True(strings.Contains(query, `httproute-borq-012345678901234567890123-web-public-gw-borq-012345678901234567890123-web-public-ep-websecure-0-eda173759a2e7af8ca45@kubernetesgateway`))
+			}
+			if unavailable {
+				assert.True(result.Notice != "")
+				assert.Equal(len(result.LatencySeconds), 0)
+			} else {
+				assert.Equal(result.Notice, "")
+				assert.Equal(len(result.LatencySeconds), 1)
+				assert.Equal(result.LatencySeconds[0].Value, 0.025)
+				assert.Equal(len(result.RequestsByPath), 2)
+				assert.Equal(result.RequestsByPath[0].Path, "/users/123")
+				assert.Equal(result.RequestsByPath[0].RequestsPerSecond[0].Value, 2.0)
+				assert.Equal(result.RequestsByPath[1].Path, "/users/456")
+				assert.True(strings.Contains(queries[1], "topk(20, sum by (path) (increase("))
+				assert.True(strings.Contains(queries[1], "[3600s] @ "))
+			}
+			count := len(queries)
+			application.Ingresses = nil
+			result = manager.applicationNetworkMetrics(context.Background(), stored, application, metrics)
+			assert.Equal(len(queries), count)
+			assert.True(strings.Contains(result.Notice, "public route"))
+		})
+	}
+}
+
+// TestNetworkMetricsRouterIdentity pins the controller's hashed identity contract,
+// including names with the same normalized prefix and non-root path matching.
+func TestNetworkMetricsRouterIdentity(t *testing.T) {
+	assert := is.New(t)
+	namespace := "borq-012345678901234567890123"
+	route := Ingress{Name: "public", Host: "web.test", Path: "/api/"}
+	assert.Equal(traefikRouterName(namespace, "web-api", route, "websecure"), "httproute-borq-012345678901234567890123-web-api-public-gw-borq-012345678901234567890123-web-api-public-ep-websecure-0-18b040a0c4e724595fe3@kubernetesgateway")
+	assert.Equal(traefikRouterName(namespace, "web--api", route, "websecure"), "httproute-borq-012345678901234567890123-web-api-public-gw-borq-012345678901234567890123-web-api-public-ep-websecure-0-8a4b2e8bba3d755a6eac@kubernetesgateway")
+}

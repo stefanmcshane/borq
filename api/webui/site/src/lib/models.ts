@@ -2417,7 +2417,25 @@ export const ApiAppLogsSchema = z.object({
 });
 export type ApiAppLogs = z.output<typeof ApiAppLogsSchema>;
 
+const applicationNetworkDataSchema = z.object({
+  Enabled: z.boolean().default(false),
+  Latency: usageChartSchema
+    .nullish()
+    .transform((value) => value ?? usageChartSchema.parse({})),
+  Requests: usageChartSchema
+    .nullish()
+    .transform((value) => value ?? usageChartSchema.parse({})),
+  Paths: z
+    .array(z.object({ Path: z.string(), Chart: usageChartSchema }))
+    .nullish()
+    .transform((value) => value ?? []),
+  Notice: z.string().default(""),
+});
+
 export const applicationPanelDataSchema = z.object({
+  Network: applicationNetworkDataSchema
+    .nullish()
+    .transform((value) => value ?? applicationNetworkDataSchema.parse({})),
   Application: z
     .string()
     .nullish()

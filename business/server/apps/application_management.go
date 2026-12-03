@@ -49,6 +49,8 @@ type Metrics struct {
 	StepSeconds int `json:"stepSeconds"`
 	// CpuCores is summed CPU usage in cores, averaged over the evaluation window.
 	CpuCores []observability.Sample `json:"cpuCores"`
+	// Network is present only for applications; a pointer distinguishes other workload kinds.
+	Network *NetworkMetrics `json:"network,omitempty"`
 	// MemoryBytes is summed container working set in bytes, averaged over the evaluation window.
 	MemoryBytes []observability.Sample `json:"memoryBytes"`
 }
@@ -307,9 +309,9 @@ func (manager Manager) applicationRecord(ctx context.Context, organization, spac
 	return spaceRecord{}, App{}, ErrNotFound
 }
 
-// GetAppMetrics returns bounded CPU and memory history from management Prometheus.
+// GetAppMetrics returns bounded resource and Traefik traffic history from management Prometheus.
 func (manager Manager) GetAppMetrics(ctx context.Context, input TelemetryInput) (Metrics, error) {
-	stored, _, err := manager.applicationRecord(ctx, input.Organization, input.Space, input.Application)
+	stored, application, err := manager.applicationRecord(ctx, input.Organization, input.Space, input.Application)
 	if err != nil {
 		return Metrics{}, err
 	}
@@ -319,6 +321,7 @@ func (manager Manager) GetAppMetrics(ctx context.Context, input TelemetryInput) 
 	if err != nil {
 		return Metrics{}, err
 	}
+	result.Network = manager.applicationNetworkMetrics(ctx, stored, application, result)
 	result.Events, result.EventsNotice = manager.applicationEvents(ctx, input, stored, result.Start, result.End)
 	return result, nil
 }

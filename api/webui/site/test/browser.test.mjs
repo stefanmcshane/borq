@@ -583,6 +583,31 @@ test(
                   Range: range,
                   Cpu: chart(range),
                   Memory: chart(range),
+                  Network: {
+                    Enabled: true,
+                    Latency: {
+                      ...chart(range),
+                      Title: "Network latency",
+                      Unit: "ms",
+                    },
+                    Requests: {
+                      ...chart(range),
+                      Title: "Requests per path",
+                      Unit: "req/s",
+                    },
+                    Paths: ["/users/123", "/users/<script>"].map(
+                      (path, index) => ({
+                        Path: path,
+                        Chart: {
+                          ...chart(range),
+                          Title: "Requests per path",
+                          Unit: "req/s",
+                          Latest: String(index + 1),
+                        },
+                      }),
+                    ),
+                    Notice: "",
+                  },
                 },
               },
             });
@@ -606,6 +631,38 @@ test(
       await page
         .locator('#application-metrics[data-selected-range="12h"]')
         .waitFor();
+      await page.locator(".usage-chart").first().focus();
+      assert.equal(await page.locator(".usage-chart").count(), 4);
+      const pathSelector = page.getByRole("combobox", {
+        name: "Request URL path",
+      });
+      await pathSelector.selectOption("/users/<script>");
+      const requestsCard = page.locator(".usage-card").filter({
+        has: page.getByRole("heading", {
+          name: "Requests per path",
+          exact: true,
+        }),
+      });
+      assert.equal(
+        await requestsCard.locator(".usage-reading strong").innerText(),
+        "2",
+      );
+      assert.equal(await pathSelector.inputValue(), "/users/<script>");
+      await pathSelector.focus();
+      await pathSelector.press("ArrowUp");
+      assert.equal(
+        await pathSelector.evaluate(
+          (element) => element === document.activeElement,
+        ),
+        true,
+      );
+      await pathSelector.selectOption("/users/<script>");
+      await requestsCard.locator(".usage-chart").focus();
+      await requestsCard.locator(".usage-chart").press("End");
+      assert.match(
+        await requestsCard.locator(".chart-tooltip").innerText(),
+        /9 req\/s/,
+      );
       await page.locator(".usage-chart").first().focus();
       await page.locator(".usage-chart").first().press("End");
       assert.match(

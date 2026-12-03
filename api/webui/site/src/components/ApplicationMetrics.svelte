@@ -1,9 +1,14 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import UsageChart from "./UsageChart.svelte";
   import { requestButton } from "../lib/actions";
   import { truth, variant } from "../lib/format";
   import type { applicationPanelData } from "../lib/models";
   export let data: applicationPanelData;
+  let selectedPath = "";
+  $: pathChart =
+    data.Network.Paths.find((path) => path.Path === selectedPath) ??
+    data.Network.Paths[0];
 </script>
 
 <div
@@ -27,7 +32,45 @@
     </div>{:else}
     <div class="usage-charts">
       <UsageChart data={data.Cpu} /><UsageChart data={data.Memory} />
+      {#if data.Network.Enabled}
+        <UsageChart data={data.Network.Latency} />
+        <UsageChart data={pathChart?.Chart ?? data.Network.Requests}>
+          <svelte:fragment slot="controls">
+            {#if data.Network.Paths.length > 0}
+              <label class="form-grid">
+                <span>URL path</span>
+                <select
+                  class="select"
+                  aria-label="Request URL path"
+                  value={pathChart?.Path}
+                  on:change={async (event) => {
+                    selectedPath = event.currentTarget.value;
+                    await tick();
+                    document.dispatchEvent(new CustomEvent("borq:render"));
+                  }}
+                >
+                  {#each data.Network.Paths as path}
+                    <option value={path.Path}>{path.Path}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+          </svelte:fragment>
+        </UsageChart>
+      {/if}
     </div>
+    {#if data.Network.Enabled}
+      {#if data.Network.Notice}<p class="field-help" role="status">
+          {data.Network.Notice}
+        </p>{/if}
+      <p class="field-help chart-footnote">
+        Network latency is the mean request duration measured by Traefik,
+        including application processing. Requests per path shows up to 20
+        busiest individual URL paths, excluding query strings. Traffic rates use
+        the same averaging window as CPU. Traffic covers the current public
+        routes. No traffic leaves gaps in latency.
+      </p>
+    {/if}
     {#if data.Endpoint !== "/api/ui/space"}<p class="field-help chart-legend">
         <span class="event-key" data-kind="deployment"></span> Deployment
         <span class="event-key" data-kind="restart"></span>
