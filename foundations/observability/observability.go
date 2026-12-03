@@ -68,14 +68,38 @@ type RangeInput struct {
 	Step time.Duration
 }
 
+// RangeSeries retains labels for independently charted Prometheus series.
+type RangeSeries struct {
+	// Labels identifies the resource or URL path represented by the samples.
+	Labels map[string]string
+	// Samples contains finite measurements in time order.
+	Samples []Sample
+}
+
 // QueryRange returns an aggregate series in time order, omitting nonfinite values.
 func (client Client) QueryRange(ctx context.Context, input RangeInput) ([]Sample, error) {
+	series, err := client.QueryRangeSeries(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if len(series) > 1 {
+		return nil, fmt.Errorf("unexpected Prometheus range result")
+	}
+	if len(series) == 0 {
+		return []Sample{}, nil
+	}
+	return series[0].Samples, nil
+}
+
+// QueryRangeSeries returns labeled histories, preserving gaps and omitting nonfinite values.
+func (client Client) QueryRangeSeries(ctx context.Context, input RangeInput) ([]RangeSeries, error) {
 	parameters := url.Values{"query": {input.Query}, "start": {input.Start.Format(time.RFC3339Nano)}, "end": {input.End.Format(time.RFC3339Nano)}, "step": {strconv.FormatFloat(input.Step.Seconds(), 'f', -1, 64)}}
 	var response struct {
 		Status string `json:"status"`
 		Data   struct {
 			ResultType string `json:"resultType"`
 			Result     []struct {
+				Metric map[string]string    `json:"metric"`
 				Values [][2]json.RawMessage `json:"values"`
 			} `json:"result"`
 		} `json:"data"`
@@ -83,11 +107,12 @@ func (client Client) QueryRange(ctx context.Context, input RangeInput) ([]Sample
 	if err := client.query(ctx, client.PrometheusUrl, "/api/v1/query_range", parameters, &response); err != nil {
 		return nil, err
 	}
-	if response.Status != "success" || response.Data.ResultType != "matrix" || len(response.Data.Result) > 1 {
+	if response.Status != "success" || response.Data.ResultType != "matrix" {
 		return nil, fmt.Errorf("unexpected Prometheus range result")
 	}
-	samples := []Sample{}
+	result := []RangeSeries{}
 	for _, series := range response.Data.Result {
+		samples := []Sample{}
 		for _, pair := range series.Values {
 			var seconds float64
 			var raw string
@@ -103,9 +128,10 @@ func (client Client) QueryRange(ctx context.Context, input RangeInput) ([]Sample
 			}
 			samples = append(samples, Sample{Timestamp: time.UnixMilli(int64(seconds * 1000)).UTC(), Value: value})
 		}
+		sort.Slice(samples, func(left, right int) bool { return samples[left].Timestamp.Before(samples[right].Timestamp) })
+		result = append(result, RangeSeries{Labels: series.Metric, Samples: samples})
 	}
-	sort.Slice(samples, func(left, right int) bool { return samples[left].Timestamp.Before(samples[right].Timestamp) })
-	return samples, nil
+	return result, nil
 }
 
 // LogsInput bounds a LogQL query and its returned line count.

@@ -88,7 +88,88 @@ alloy:
 
       loki.source.kubernetes "pod_logs" {
         targets = discovery.relabel.pod_logs.output
+        forward_to = [loki.process.pod_logs.receiver]
+      }
+
+      loki.process "pod_logs" {
         forward_to = [loki.write.management.receiver]
+        stage.match {
+          selector = "{namespace=\"borq-system\",container=\"traefik\"}"
+          stage.json {
+            expressions = { access_path = "RequestPath" }
+          }
+          stage.drop {
+            source = "access_path"
+            expression = ".+"
+          }
+        }
+      }
+
+      discovery.relabel "traefik_access" {
+        targets = discovery.kubernetes.pods.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_instance", "__meta_kubernetes_pod_container_name"]
+          regex = "borq-system;borq-traefik-borq-system;traefik"
+          action = "keep"
+        }
+      }
+
+      loki.source.kubernetes "traefik_access" {
+        targets = discovery.relabel.traefik_access.output
+        forward_to = [loki.process.traefik_paths.receiver]
+      }
+
+      // Count actual URL paths without storing access logs in Loki.
+      loki.process "traefik_paths" {
+        forward_to = []
+        // A collector with no saved position can replay retained container logs.
+        stage.drop {
+          older_than = "1m"
+        }
+        stage.json {
+          expressions = { router = "RouterName", path = "RequestPath" }
+          drop_malformed = true
+        }
+        stage.regex {
+          source = "path"
+          expression = "^(?P<request_path>[^?#]*)"
+        }
+        stage.labels {
+          values = { router = "", path = "request_path" }
+        }
+        stage.match {
+          selector = "{router=~\".+\",path=~\".+\"}"
+          stage.label_keep {
+            values = ["router", "path"]
+          }
+          stage.metrics {
+            metric.counter {
+              name = "requests_total"
+              prefix = "borq_traefik_"
+              description = "Traefik requests by URL path, excluding query strings"
+              match_all = true
+              action = "inc"
+              max_idle_duration = "1h"
+            }
+          }
+        }
+      }
+
+      prometheus.exporter.self "traefik_paths" {}
+
+      prometheus.scrape "traefik_paths" {
+        targets = prometheus.exporter.self.traefik_paths.targets
+        scrape_interval = "30s"
+        forward_to = [prometheus.relabel.traefik_paths.receiver]
+      }
+
+      prometheus.relabel "traefik_paths" {
+        forward_to = [prometheus.remote_write.management.receiver]
+        rule {
+          source_labels = ["__name__"]
+          regex = "borq_traefik_requests_total"
+          action = "keep"
+        }
       }
 
       // Persist lifecycle events so restarts and rollouts remain visible after pods disappear.

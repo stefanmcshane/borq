@@ -2102,6 +2102,8 @@ components:
       additionalProperties: false
       required: [start, end, stepSeconds, cpuCores, memoryBytes, events, eventsNotice]
       properties:
+        network:
+          $ref: '#/components/schemas/NetworkMetrics'
         events:
           type: array
           description: Deployment and Kubernetes lifecycle markers in chronological order, independent of log search. Lifecycle events begin when collection starts and include observed restart back-offs and repeated container starts.
@@ -2127,6 +2129,36 @@ components:
         memoryBytes:
           type: array
           description: Working-set bytes summed across app replicas, averaged within each chart interval. Divide by 1048576 for MiB. Empty arrays mean no collected samples.
+          items:
+            $ref: '#/components/schemas/MetricSample'
+    NetworkMetrics:
+      type: object
+      additionalProperties: false
+      required: [latencySeconds, requestsByPath, notice]
+      properties:
+        latencySeconds:
+          type: array
+          description: Request-weighted mean Traefik duration in seconds for the current public route configuration, including upstream processing. Empty when no requests were observed.
+          items:
+            $ref: '#/components/schemas/MetricSample'
+        requestsByPath:
+          type: array
+          description: Up to twenty busiest individual URL paths for the current public route configuration in the selected window; query parameters are excluded.
+          items:
+            $ref: '#/components/schemas/PathMetrics'
+        notice:
+          type: string
+          description: Traffic collection problems independent of CPU and memory availability.
+    PathMetrics:
+      type: object
+      additionalProperties: false
+      required: [path, requestsPerSecond]
+      properties:
+        path:
+          type: string
+          description: Individual requested URL path without query parameters.
+        requestsPerSecond:
+          type: array
           items:
             $ref: '#/components/schemas/MetricSample'
     AppLogEntry:

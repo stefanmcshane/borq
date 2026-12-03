@@ -158,6 +158,10 @@ test-custom-charts: ## Verify custom chart defaults, real Helm installation, upg
 test-telemetry: ## Verify selected collection against the local management cluster and stores.
 	BORQ_MANAGEMENT_KUBECONFIG="$(CURDIR)/tmp/management/kubeconfig" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/platform -run TestSelectiveTelemetryIntegration -v -count=1 -timeout=5m $(ARGS)
 
+.PHONY: test-network-metrics
+test-network-metrics: ## Verify Traefik traffic queries, labeled histories and graph presentation.
+	$(GO_TEST_ENV) $(BORQ_GO) test ./foundations/observability ./business/server/apps ./business/server/platform ./api/webui -run 'TestNetworkMetrics|TestStore|TestApplicationTelemetryScope|TestApplicationMonitoringPanels|TestCatalogValuesResolveWithoutSecrets' -count=1 $(ARGS)
+
 test-chart-defaults: ## Verify matching pinned public HTTP and OCI chart defaults without Kubernetes access.
 	$(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./foundations/helm -run TestPublicChartDefaultsIntegration -v -count=1 -timeout=2m $(ARGS)
 
