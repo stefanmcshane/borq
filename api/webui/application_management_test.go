@@ -150,7 +150,7 @@ func TestApplicationMonitoringPanels(t *testing.T) {
 				if history == "12h" {
 					step = 300
 				}
-				assert.NoErr(json.NewEncoder(writer).Encode(appapi.AppMetrics{Start: start, End: start.Add(duration), StepSeconds: step, CPUCores: []appapi.MetricSample{{Timestamp: start, Value: 0.25}}, MemoryBytes: []appapi.MetricSample{{Timestamp: start, Value: 128 * 1024 * 1024}}, Network: &appapi.NetworkMetrics{LatencySeconds: []appapi.MetricSample{{Timestamp: start, Value: 0.025}}, RequestsByPath: []appapi.PathMetrics{{Path: "/users/<script>", RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 2}}}}}}))
+				assert.NoErr(json.NewEncoder(writer).Encode(appapi.AppMetrics{Start: start, End: start.Add(duration), StepSeconds: step, CPUCores: []appapi.MetricSample{{Timestamp: start, Value: 0.25}}, MemoryBytes: []appapi.MetricSample{{Timestamp: start, Value: 128 * 1024 * 1024}}, Network: &appapi.NetworkMetrics{RequestsByStatus: []appapi.StatusMetrics{{Code: "200", TotalRequests: 120, RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 2}}}, {Code: "404", TotalRequests: 60, RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 1}}}}, LatencySeconds: []appapi.MetricSample{{Timestamp: start, Value: 0.025}}, RequestsByPath: []appapi.PathMetrics{{Path: "/users/<script>", RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 2}}}}}}))
 			}))
 			assert.NoErr(err)
 			response := httptest.NewRecorder()
@@ -192,6 +192,11 @@ func TestApplicationMonitoringPanels(t *testing.T) {
 				assert.Equal(data.Network.Paths[0].Path, "/users/<script>")
 				assert.Equal(data.Network.Paths[0].Chart.Latest, "2.0")
 				assert.Equal(data.Network.Paths[0].Chart.Unit, "req/s")
+				assert.Equal(data.Network.Status.Latest, "3.0")
+				assert.Equal(data.Network.Statuses[0].Name, "200")
+				assert.Equal(data.Network.Statuses[0].Total, "120")
+				assert.True(data.Network.Statuses[0].Chart.Samples[0].Y < data.Network.Statuses[1].Chart.Samples[0].Y)
+				assert.Equal(data.Network.Statuses[0].Chart.Maximum, data.Network.Status.Maximum)
 			}
 
 		})

@@ -33,8 +33,14 @@
     <div class="usage-charts">
       <UsageChart data={data.Cpu} /><UsageChart data={data.Memory} />
       {#if data.Network.Enabled}
-        <UsageChart data={data.Network.Latency} />
-        <UsageChart data={pathChart?.Chart ?? data.Network.Requests}>
+        <UsageChart
+          data={data.Network.Latency}
+          emptyMessage="No Traefik requests recorded in this range."
+        />
+        <UsageChart
+          data={pathChart?.Chart ?? data.Network.Requests}
+          emptyMessage="No URL path samples collected in this range."
+        >
           <svelte:fragment slot="controls">
             {#if data.Network.Paths.length > 0}
               <label class="form-grid">
@@ -57,6 +63,11 @@
             {/if}
           </svelte:fragment>
         </UsageChart>
+        <UsageChart
+          data={data.Network.Status}
+          series={data.Network.Statuses}
+          emptyMessage="No response codes recorded in this range."
+        />
       {/if}
     </div>
     {#if data.Network.Enabled}
@@ -66,9 +77,12 @@
       <p class="field-help chart-footnote">
         Network latency is the mean request duration measured by Traefik,
         including application processing. Requests per path shows up to 20
-        busiest individual URL paths, excluding query strings. Traffic rates use
-        the same averaging window as CPU. Traffic covers the current public
-        routes. No traffic leaves gaps in latency.
+        busiest individual URL paths, excluding query strings. Response codes
+        sum all app routes; legend counts estimate requests in the selected
+        range. Click a code to isolate it; Ctrl/Cmd-click to select multiple.
+        Hover or focus a code to highlight it. Traffic rates use the same
+        averaging window as CPU. Traffic covers the current public routes. No
+        traffic leaves gaps in latency.
       </p>
     {/if}
     {#if data.Endpoint !== "/api/ui/space"}<p class="field-help chart-legend">

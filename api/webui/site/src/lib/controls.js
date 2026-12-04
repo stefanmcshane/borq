@@ -372,6 +372,20 @@ export function initializeControls() {
       interactiveUsageCharts.add(stage);
       const svg = stage.querySelector("svg");
       const points = Array.from(stage.querySelectorAll("[data-chart-point]"));
+      function visiblePoints() {
+        return points.filter(
+          (point) => !point.closest('[data-series-hidden="true"]'),
+        );
+      }
+      function timelinePoints() {
+        return Array.from(
+          new Map(
+            visiblePoints().map((point) => [point.getAttribute("cx"), point]),
+          ).values(),
+        ).sort(
+          (a, b) => Number(a.getAttribute("cx")) - Number(b.getAttribute("cx")),
+        );
+      }
       const events = Array.from(stage.querySelectorAll("[data-chart-event]"));
       const tooltip = stage.querySelector(".chart-tooltip");
       const cursor = stage.querySelector(".chart-cursor");
@@ -385,12 +399,23 @@ export function initializeControls() {
           );
         });
         const lines = [];
-        if (point)
-          lines.push(
-            point.dataset.time,
-            point.dataset.value + " " + stage.dataset.unit,
-          );
-        else if (nearby.length) lines.push(nearby[0].dataset.time);
+        if (point) {
+          lines.push(point.dataset.time);
+          visiblePoints()
+            .filter(
+              (item) => item.getAttribute("cx") === point.getAttribute("cx"),
+            )
+            .forEach((item) => {
+              lines.push(
+                (item.dataset.series
+                  ? "HTTP " + item.dataset.series + " · "
+                  : "") +
+                  item.dataset.value +
+                  " " +
+                  stage.dataset.unit,
+              );
+            });
+        } else if (nearby.length) lines.push(nearby[0].dataset.time);
         else lines.push("No measurement at this time");
         const summaries = new Map();
         nearby.forEach(function (marker) {
@@ -447,7 +472,7 @@ export function initializeControls() {
             ).x,
           ),
         );
-        const point = points.reduce(function (closest, item) {
+        const point = visiblePoints().reduce(function (closest, item) {
           return !closest ||
             Math.abs(Number(item.getAttribute("cx")) - x) <
               Math.abs(Number(closest.getAttribute("cx")) - x)
@@ -469,7 +494,9 @@ export function initializeControls() {
       svg.addEventListener("pointerleave", hide);
       svg.addEventListener("blur", hide);
       svg.addEventListener("focus", function () {
-        const point = points[pointIndex];
+        const timeline = timelinePoints();
+        pointIndex = Math.min(pointIndex, Math.max(0, timeline.length - 1));
+        const point = timeline[pointIndex];
         if (point) show(point, [], Number(point.getAttribute("cx")));
         else if (events.length)
           show(null, [events[0]], Number(events[0].dataset.x));
@@ -494,8 +521,9 @@ export function initializeControls() {
             Number(events[eventIndex].dataset.x),
           );
         }
+        const timeline = timelinePoints();
         if (
-          !points.length ||
+          !timeline.length ||
           !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
         )
           return;
@@ -504,15 +532,15 @@ export function initializeControls() {
           event.key === "Home"
             ? 0
             : event.key === "End"
-              ? points.length - 1
+              ? timeline.length - 1
               : Math.max(
                   0,
                   Math.min(
-                    points.length - 1,
+                    timeline.length - 1,
                     pointIndex + (event.key === "ArrowLeft" ? -1 : 1),
                   ),
                 );
-        const point = points[pointIndex],
+        const point = timeline[pointIndex],
           x = Number(point.getAttribute("cx"));
         show(
           point,

@@ -242,12 +242,12 @@ func reconcileComponent(ctx context.Context, releases helm.ReleaseManager, defin
 		SkipWait:       definition.Name == "openbao",
 		SharedCrds:     definition.Name == "external-secrets" || definition.Name == "traefik",
 	}
-	if !upgrade && (definition.Name == "tailscale-operator" || definition.Name == "external-dns" || definition.Name == "traefik") {
+	if !upgrade && (definition.Name == "tailscale-operator" || definition.Name == "external-dns" || definition.Name == "traefik" || definition.Name == "alloy") {
 		inspection, err := releases.InspectWithValues(ctx, release)
 		if err != nil {
-			return state, fmt.Errorf("inspect %s network settings: %w", definition.Name, err)
+			return state, fmt.Errorf("inspect %s component settings: %w", definition.Name, err)
 		}
-		release.Upgrade, err = networkValuesUpgrade(definition, inspection, release.Values)
+		release.Upgrade, err = componentValuesUpgrade(definition, inspection, release.Values)
 		if err != nil {
 			return state, err
 		}

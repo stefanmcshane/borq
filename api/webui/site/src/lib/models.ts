@@ -2417,7 +2417,21 @@ export const ApiAppLogsSchema = z.object({
 });
 export type ApiAppLogs = z.output<typeof ApiAppLogsSchema>;
 
+export const usageSeriesSchema = z.object({
+  Name: z.string(),
+  Total: z.string(),
+  Chart: usageChartSchema,
+});
+export type usageSeries = z.output<typeof usageSeriesSchema>;
+
 const applicationNetworkDataSchema = z.object({
+  Status: usageChartSchema
+    .nullish()
+    .transform((value) => value ?? usageChartSchema.parse({})),
+  Statuses: z
+    .array(usageSeriesSchema)
+    .nullish()
+    .transform((value) => value ?? []),
   Enabled: z.boolean().default(false),
   Latency: usageChartSchema
     .nullish()

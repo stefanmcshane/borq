@@ -115,7 +115,7 @@ func componentChange(definition component, inspection helm.ReleaseInspection, de
 	change := ComponentChange{Name: definition.Name, Chart: definition.Chart, InstalledVersion: inspection.State.Version, DesiredVersion: definition.Version, Revision: inspection.State.Revision, Action: "none", UpgradeAvailable: inspection.DefinitionChanged}
 	var networkErr error
 	if !upgrade {
-		upgrade, networkErr = networkValuesUpgrade(definition, inspection, desired)
+		upgrade, networkErr = componentValuesUpgrade(definition, inspection, desired)
 	}
 	switch {
 	case networkErr != nil:

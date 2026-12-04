@@ -614,3 +614,13 @@ details[open]>.disclosure-button::after { transform: rotate(225deg); }
 .token-permissions { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; padding: 0; margin: 10px 0 0; }
 .token-created { border-color: var(--ring) !important; }
 .token-created code { overflow-wrap: anywhere; }
+
+[data-chart-series][data-series-hidden="true"] { display: none; }
+[data-chart-series]:not([data-chart-series=""]) .chart-line { stroke: var(--series-color); }
+.chart-series-muted { opacity: .2; }
+.chart-series-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+.chart-series-button { display: inline-flex; align-items: center; gap: 7px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--foreground); font-size: 11px; cursor: pointer; }
+.chart-series-button[aria-pressed="false"] { opacity: .45; }
+.chart-series-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.chart-series-button span:last-child { color: var(--muted-foreground); }
+.chart-series-key { width: 14px; height: 3px; background: var(--series-color); }

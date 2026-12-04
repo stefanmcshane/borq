@@ -170,6 +170,10 @@ alloy:
           regex = "borq_traefik_requests_total"
           action = "keep"
         }
+        rule {
+          target_label = "job"
+          replacement = "borq-traefik-paths"
+        }
       }
 
       // Persist lifecycle events so restarts and rollouts remain visible after pods disappear.
@@ -212,6 +216,13 @@ alloy:
         rule {
           source_labels = ["__meta_kubernetes_pod_name"]
           target_label = "pod"
+        }
+        // Reserve this job for the managed controller; app exporters cannot supply it.
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_instance", "__meta_kubernetes_pod_container_name"]
+          regex = "borq-system;borq-traefik-borq-system;traefik"
+          target_label = "job"
+          replacement = "borq-traefik"
         }
       }
 

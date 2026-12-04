@@ -2134,7 +2134,7 @@ components:
     NetworkMetrics:
       type: object
       additionalProperties: false
-      required: [latencySeconds, requestsByPath, notice]
+      required: [latencySeconds, requestsByPath, requestsByStatus, notice]
       properties:
         latencySeconds:
           type: array
@@ -2146,6 +2146,11 @@ components:
           description: Up to twenty busiest individual URL paths for the current public route configuration in the selected window; query parameters are excluded.
           items:
             $ref: '#/components/schemas/PathMetrics'
+        requestsByStatus:
+          type: array
+          description: Response codes summed across the app's current public routes. Counts are estimated counter increases over the selected range.
+          items:
+            $ref: '#/components/schemas/StatusMetrics'
         notice:
           type: string
           description: Traffic collection problems independent of CPU and memory availability.
@@ -2157,6 +2162,21 @@ components:
         path:
           type: string
           description: Individual requested URL path without query parameters.
+        requestsPerSecond:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetricSample'
+    StatusMetrics:
+      type: object
+      additionalProperties: false
+      required: [code, totalRequests, requestsPerSecond]
+      properties:
+        code:
+          type: string
+        totalRequests:
+          type: number
+          format: double
+          description: Estimated request count in the selected range, accounting for counter resets.
         requestsPerSecond:
           type: array
           items:

@@ -23,12 +23,24 @@ func TestNetworkMetrics(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				query := request.URL.Query().Get("query")
 				queries = append(queries, query)
-				assert.Equal(request.URL.Query().Get("step"), "30")
+				if strings.HasSuffix(request.URL.Path, "/query_range") {
+					assert.Equal(request.URL.Query().Get("step"), "30")
+				}
 				if unavailable {
 					writer.WriteHeader(http.StatusServiceUnavailable)
 					return
 				}
+				if strings.Contains(query, "traefik_router_requests_total") {
+					assert.True(strings.Contains(query, `job="borq-traefik"`))
+					if strings.HasSuffix(request.URL.Path, "/query_range") {
+						_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"code":"404"},"values":[[1792803600,"1"]]},{"metric":{"code":"200"},"values":[[1792803600,"2"]]}]}}`)
+					} else {
+						_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"code":"200"},"value":[1792803600,"120"]},{"metric":{"code":"404"},"value":[1792803600,"60"]}]}}`)
+					}
+					return
+				}
 				if strings.Contains(query, "borq_traefik_requests_total") {
+					assert.True(strings.Contains(query, `job="borq-traefik-paths"`))
 					_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"path":"/users/123"},"values":[[1792803600,"2"]]},{"metric":{"path":"/users/456"},"values":[[1792803600,"1"]]}]}}`)
 					return
 				}
@@ -58,8 +70,14 @@ func TestNetworkMetrics(t *testing.T) {
 				assert.Equal(result.RequestsByPath[0].Path, "/users/123")
 				assert.Equal(result.RequestsByPath[0].RequestsPerSecond[0].Value, 2.0)
 				assert.Equal(result.RequestsByPath[1].Path, "/users/456")
-				assert.True(strings.Contains(queries[1], "topk(20, sum by (path) (increase("))
-				assert.True(strings.Contains(queries[1], "[3600s] @ "))
+				assert.Equal(len(result.RequestsByStatus), 2)
+				assert.Equal(result.RequestsByStatus[0].Code, "200")
+				assert.Equal(result.RequestsByStatus[0].TotalRequests, 120.0)
+				assert.Equal(result.RequestsByStatus[0].RequestsPerSecond[0].Value, 2.0)
+				assert.Equal(result.RequestsByStatus[1].Code, "404")
+				assert.Equal(result.RequestsByStatus[1].TotalRequests, 60.0)
+				assert.True(strings.Contains(queries[3], "topk(20, sum by (path) (increase("))
+				assert.True(strings.Contains(queries[3], "[3600s] @ "))
 			}
 			count := len(queries)
 			application.Ingresses = nil

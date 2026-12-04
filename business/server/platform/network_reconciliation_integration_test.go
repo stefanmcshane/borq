@@ -141,7 +141,7 @@ func TestNetworkComponentValuesIntegration(t *testing.T) {
 	is.NoErr(os.Mkdir(filepath.Join(chart, "templates"), 0700))
 	is.NoErr(os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: network-fixture\nversion: 0.1.0\n"), 0600))
 	is.NoErr(os.WriteFile(filepath.Join(chart, "templates", "configuration.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}\ndata:\n  values: {{ .Values | toJson | quote }}\n"), 0600))
-	for _, definition := range []component{externalDnsComponent(), tailscaleComponent()} {
+	for _, definition := range []component{externalDnsComponent(), tailscaleComponent(), {Name: "alloy", Values: "alloy.yaml"}} {
 		t.Run(definition.Name, func(t *testing.T) {
 			is := is.New(t)
 			definition.Chart, definition.Repository, definition.Version, definition.Namespace = chart, "", "0.1.0", settings.Namespace
@@ -153,6 +153,7 @@ func TestNetworkComponentValuesIntegration(t *testing.T) {
 			first, err := reconcileComponent(ctx, releases, definition, input, false, false)
 			is.NoErr(err)
 			is.Equal(first.Revision, 1)
+			input.PrometheusURL = "http://changed-prometheus.test/api/v1/write"
 			input.Network.Cloudflare.WildcardDomain, input.Network.Cloudflare.ZoneID = "changed.example.com", strings.Repeat("b", 32)
 			input.Network.Tailscale.ManagementOperatorTag, input.Network.Tailscale.ProxyTag = "tag:changed-operator", "tag:changed-proxy"
 			values, err := renderComponentValues(definition, input)
@@ -181,15 +182,19 @@ func TestNetworkComponentValuesIntegration(t *testing.T) {
 			if definition.Name == "external-dns" {
 				is.Equal(values["domainFilters"], []any{"changed.example.com"})
 				is.Equal(values["extraArgs"].(map[string]any)["zone-id-filter"], strings.Repeat("b", 32))
-			} else {
+			} else if definition.Name == "tailscale-operator" {
 				is.Equal(values["operatorConfig"].(map[string]any)["defaultTags"], []any{"tag:changed-operator"})
 				is.Equal(values["proxyConfig"].(map[string]any)["defaultTags"], "tag:changed-proxy")
+			}
+			if definition.Name == "alloy" {
+				is.True(strings.Contains(values["alloy"].(map[string]any)["configMap"].(map[string]any)["content"].(string), input.PrometheusURL))
 			}
 			definition.Version = "0.2.0"
 			deferred, err := reconcileComponent(ctx, releases, definition, input, false, false)
 			is.NoErr(err)
 			is.True(deferred.UpgradeAvailable && !deferred.Changed)
 			input.Network.Cloudflare.WildcardDomain, input.Network.Tailscale.ProxyTag = "third.example.com", "tag:third-proxy"
+			input.PrometheusURL = "http://third-prometheus.test/api/v1/write"
 			values, err = renderComponentValues(definition, input)
 			is.NoErr(err)
 			inspection, err = releases.InspectWithValues(ctx, helm.InstallOrUpgradeInput{Namespace: settings.Namespace, ReleaseName: definition.Name, ChartRef: chart, Version: definition.Version, Values: values, PodLabels: componentPodLabels()})

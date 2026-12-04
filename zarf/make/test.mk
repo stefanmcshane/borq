@@ -156,7 +156,7 @@ test-custom-charts: ## Verify custom chart defaults, real Helm installation, upg
 	BORQ_KUBECONFIG="$(DEV_KUBECONFIG_PATH)" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./api/appserver -run TestApplicationIntegrationCustomCharts -v -count=1 $(ARGS)
 
 test-telemetry: ## Verify selected collection against the local management cluster and stores.
-	BORQ_MANAGEMENT_KUBECONFIG="$(CURDIR)/tmp/management/kubeconfig" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/platform -run TestSelectiveTelemetryIntegration -v -count=1 -timeout=5m $(ARGS)
+	BORQ_MANAGEMENT_KUBECONFIG="$(MANAGEMENT_KUBECONFIG_PATH)" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/platform -run 'TestSelectiveTelemetryIntegration|TestNetworkComponentValuesIntegration' -v -count=1 -timeout=5m $(ARGS)
 
 .PHONY: test-network-metrics
 test-network-metrics: ## Verify Traefik traffic queries, labeled histories and graph presentation.
@@ -288,3 +288,7 @@ test-manual-recovery: ## Prove manual static-seal Vault, Borq SQLite and encrypt
 test-release-oidc: ## Verify saved callback guidance and public/private OIDC login using an explicit CLI/server release binary.
 	@test -n "$(BORQ_RELEASE_BINARY)" || (echo 'BORQ_RELEASE_BINARY is required' >&2; exit 1)
 	BORQ_RELEASE_BINARY="$(BORQ_RELEASE_BINARY)" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./api/appserver -run '^TestReleaseOidc$$' -v -count=1 -timeout=2m $(ARGS)
+
+.PHONY: test-network-metrics-gateway
+test-network-metrics-gateway: ## Verify real app Gateway traffic through Traefik, Alloy and Prometheus.
+	BORQ_MANAGEMENT_KUBECONFIG="$(MANAGEMENT_KUBECONFIG_PATH)" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/apps -run TestNetworkMetricsGatewayIntegration -v -count=1 -timeout=5m $(ARGS)

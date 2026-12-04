@@ -240,11 +240,11 @@ func ensureNetworkIngress(ctx context.Context, client ctrlclient.Client, setting
 	return client.Update(ctx, updated, ctrlclient.FieldOwner("borq-network"))
 }
 
-func networkValuesUpgrade(definition component, inspection helm.ReleaseInspection, desired map[string]any) (bool, error) {
-	if definition.Name != "tailscale-operator" && definition.Name != "external-dns" && definition.Name != "traefik" || inspection.State.Status == "absent" {
+func componentValuesUpgrade(definition component, inspection helm.ReleaseInspection, desired map[string]any) (bool, error) {
+	if definition.Name != "tailscale-operator" && definition.Name != "external-dns" && definition.Name != "traefik" && definition.Name != "alloy" || inspection.State.Status == "absent" {
 		return false, nil
 	}
-	// Public networking settings take effect on bootstrap retries. Chart version
+	// Networking and collection settings take effect on bootstrap retries. Chart version
 	// changes still require an explicit component upgrade.
 	if strings.TrimPrefix(inspection.State.Version, "v") == strings.TrimPrefix(definition.Version, "v") {
 		return true, nil
@@ -252,7 +252,7 @@ func networkValuesUpgrade(definition component, inspection helm.ReleaseInspectio
 	stored, _ := json.Marshal(inspection.Values)
 	wanted, _ := json.Marshal(desired)
 	if string(stored) != string(wanted) {
-		return false, fmt.Errorf("network settings require an explicit %s component upgrade because its installed chart version differs", definition.Name)
+		return false, fmt.Errorf("component settings require an explicit %s component upgrade because its installed chart version differs", definition.Name)
 	}
 	return false, nil
 }

@@ -558,7 +558,12 @@ test(
         Maximum: "12",
         Start: "Start",
         End: "End",
-        Segments: [],
+        Segments:
+          range === "30m"
+            ? []
+            : range === "3d"
+              ? ["60,20 61,20"]
+              : ["10,100 50,40"],
         Events: [],
         Samples:
           range === "30m"
@@ -608,6 +613,25 @@ test(
                         },
                       }),
                     ),
+                    Status: {
+                      ...chart(range),
+                      Title: "Response codes",
+                      Unit: "req/s",
+                    },
+                    Statuses: ["200", "404", "500"].map((code, index) => ({
+                      Name: code,
+                      Total: String(120 - index * 30),
+                      Chart: {
+                        ...chart(range),
+                        Title: "Response codes",
+                        Unit: "req/s",
+                        Samples: chart(range).Samples.map((sample) => ({
+                          ...sample,
+                          Value: String(3 - index),
+                          Y: 20 + index * 40,
+                        })),
+                      },
+                    })),
                     Notice: "",
                   },
                 },
@@ -634,7 +658,7 @@ test(
         .locator('#application-metrics[data-selected-range="12h"]')
         .waitFor();
       await page.locator(".usage-chart").first().focus();
-      assert.equal(await page.locator(".usage-chart").count(), 4);
+      assert.equal(await page.locator(".usage-chart").count(), 5);
       const pathSelector = page.getByRole("combobox", {
         name: "Request URL path",
       });
@@ -664,6 +688,75 @@ test(
       assert.match(
         await requestsCard.locator(".chart-tooltip").innerText(),
         /9 req\/s/,
+      );
+      const statusCard = page.locator(".usage-card").filter({
+        has: page.getByRole("heading", {
+          name: "Response codes",
+          exact: true,
+        }),
+      });
+      const okCode = statusCard.getByRole("button", {
+        name: "HTTP 200",
+        exact: true,
+      });
+      const missingCode = statusCard.getByRole("button", {
+        name: "HTTP 404",
+        exact: true,
+      });
+      for (const dark of [false, true]) {
+        await page.evaluate(
+          (dark) => document.documentElement.classList.toggle("dark", dark),
+          dark,
+        );
+        const colors = await statusCard
+          .locator("[data-chart-series] .chart-line")
+          .evaluateAll((lines) =>
+            lines.map((line) => getComputedStyle(line).stroke),
+          );
+        assert.equal(
+          new Set(colors).size,
+          3,
+          "Each status code keeps its legend color in both themes",
+        );
+      }
+      await okCode.click();
+      assert.equal(await missingCode.getAttribute("aria-pressed"), "false");
+      assert.equal(
+        await statusCard.locator('[data-chart-series="404"]').isVisible(),
+        false,
+      );
+      await missingCode.click({ modifiers: ["Control"] });
+      assert.equal(await missingCode.getAttribute("aria-pressed"), "true");
+      await missingCode.hover();
+      assert.equal(
+        await statusCard
+          .locator('[data-chart-series="200"]')
+          .evaluate((element) =>
+            element.classList.contains("chart-series-muted"),
+          ),
+        true,
+      );
+      await statusCard.locator(".usage-chart").focus();
+      await statusCard.locator(".usage-chart").press("End");
+      assert.match(
+        await statusCard.locator(".chart-tooltip").innerText(),
+        /HTTP 200 · 3 req\/s/,
+      );
+      assert.match(
+        await statusCard.locator(".chart-tooltip").innerText(),
+        /HTTP 404 · 2 req\/s/,
+      );
+      assert.doesNotMatch(
+        await statusCard.locator(".chart-tooltip").innerText(),
+        /HTTP 500/,
+      );
+      await okCode.click();
+      await okCode.press("Enter");
+      assert.equal(
+        await statusCard
+          .getByRole("button", { name: "HTTP 500", exact: true })
+          .getAttribute("aria-pressed"),
+        "true",
       );
       await page.locator(".usage-chart").first().focus();
       await page.locator(".usage-chart").first().press("End");

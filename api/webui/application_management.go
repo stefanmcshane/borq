@@ -54,17 +54,19 @@ type applicationPanelData struct {
 	Endpoint string
 	// Cpu and Memory present aggregate metrics with consistent units.
 	Cpu, Memory usageChart
-	// Network reuses the resource charts for Traefik request duration and per-path rates.
+	// Network presents Traefik duration, per-path rates and response codes.
 	Network applicationNetworkData
 }
 
 type applicationNetworkData struct {
 	// Enabled limits traffic charts to application monitoring panels.
 	Enabled bool
-	// Latency and Requests use the same units, samples and lifecycle markers as resource charts.
-	Latency, Requests usageChart
+	// Traffic charts share the resource charts' time axis and lifecycle markers.
+	Latency, Requests, Status usageChart
 	// Paths supplies individual URL histories for the path selector.
 	Paths []applicationPathChart
+	// Statuses share one vertical scale for comparison across response codes.
+	Statuses []applicationStatusChart
 	// Notice explains collection issues without hiding CPU or memory.
 	Notice string
 }
@@ -73,6 +75,13 @@ type applicationPathChart struct {
 	// Path is the untrusted URL path, rendered as text by the chart controls.
 	Path string
 	// Chart holds the request rate for this path.
+	Chart usageChart
+}
+
+type applicationStatusChart struct {
+	// Name identifies a response code; Total estimates requests in the selected range.
+	Name, Total string
+	// Chart retains this code's samples on the common time and value axes.
 	Chart usageChart
 }
 
@@ -179,11 +188,31 @@ func (web handler) applicationPanel(writer http.ResponseWriter, request *http.Re
 		data.Memory = makeUsageChart("Memory usage", "MiB", metrics.MemoryBytes, 1.0/(1024*1024), metrics)
 		if data.Endpoint == "/api/ui/application" {
 			data.Network.Enabled = true
+			data.Network.Status = makeUsageChart("Response codes", "req/s", nil, 1, metrics)
 			data.Network.Requests = makeUsageChart("Requests per path", "req/s", nil, 1, metrics)
 			data.Network.Latency = makeUsageChart("Network latency", "ms", nil, 1000, metrics)
 			if metrics.Network != nil {
 				data.Network.Latency = makeUsageChart("Network latency", "ms", metrics.Network.LatencySeconds, 1000, metrics)
 				data.Network.Notice = metrics.Network.Notice
+				combined := map[time.Time]float64{}
+				for _, status := range metrics.Network.RequestsByStatus {
+					for _, sample := range status.RequestsPerSecond {
+						combined[sample.Timestamp] += sample.Value
+					}
+				}
+				aggregate := []appapi.MetricSample{}
+				for timestamp, value := range combined {
+					aggregate = append(aggregate, appapi.MetricSample{Timestamp: timestamp, Value: value})
+				}
+				slices.SortFunc(aggregate, func(a, b appapi.MetricSample) int { return a.Timestamp.Compare(b.Timestamp) })
+				data.Network.Status = makeUsageChart("Response codes", "req/s", aggregate, 1, metrics)
+				ceiling := 0.0
+				for _, sample := range aggregate {
+					ceiling = max(ceiling, sample.Value*1.15)
+				}
+				for _, status := range metrics.Network.RequestsByStatus {
+					data.Network.Statuses = append(data.Network.Statuses, applicationStatusChart{Name: status.Code, Total: strconv.FormatFloat(status.TotalRequests, 'f', 0, 64), Chart: makeUsageChartMaximum("Response codes", "req/s", status.RequestsPerSecond, 1, metrics, ceiling)})
+				}
 				for _, path := range metrics.Network.RequestsByPath {
 					data.Network.Paths = append(data.Network.Paths, applicationPathChart{Path: path.Path, Chart: makeUsageChart("Requests per path", "req/s", path.RequestsPerSecond, 1, metrics)})
 				}
@@ -231,6 +260,10 @@ func eventRows(events []appapi.ApplicationEvent, operationPath string) []applica
 }
 
 func makeUsageChart(title, unit string, samples []appapi.MetricSample, scale float64, metrics appapi.AppMetrics) usageChart {
+	return makeUsageChartMaximum(title, unit, samples, scale, metrics, 0)
+}
+
+func makeUsageChartMaximum(title, unit string, samples []appapi.MetricSample, scale float64, metrics appapi.AppMetrics, maximum float64) usageChart {
 	chart := usageChart{Title: title, Unit: unit, Latest: "—", Average: "—", Peak: "—", Start: timeLabel(metrics.Start), End: timeLabel(metrics.End)}
 	window := metrics.End.Sub(metrics.Start).Seconds()
 	if window <= 0 {
@@ -263,7 +296,8 @@ func makeUsageChart(title, unit string, samples []appapi.MetricSample, scale flo
 		return strconv.FormatFloat(value, 'f', 1, 64)
 	}
 	chart.Latest, chart.Average, chart.Peak, chart.Maximum = format(samples[len(samples)-1].Value*scale), format(total/float64(len(samples))), format(peak), format(peak*1.15)
-	ceiling := peak * 1.15
+	ceiling := max(peak*1.15, maximum)
+	chart.Maximum = format(ceiling)
 	if ceiling == 0 {
 		ceiling = 1
 		chart.Maximum = "1.0"
