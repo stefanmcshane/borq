@@ -2,6 +2,7 @@
   import UiIcon from "./UiIcon.svelte";
   import WorkloadMetrics from "./WorkloadMetrics.svelte";
   import WorkloadLogs from "./WorkloadLogs.svelte";
+  import TelemetryQuery from "./TelemetryQuery.svelte";
   import { infrastructureUrl } from "../lib/infrastructure";
   import { pageUrl } from "../lib/format";
   import type { pageData } from "../lib/models";
@@ -27,8 +28,18 @@
 </nav>
 {#if data.SpaceTab === "metrics"}
   <WorkloadMetrics data={data.Monitoring} />
+  {#key data.Organization + "/" + data.Space.name + "/metrics"}<TelemetryQuery
+      organization={data.Organization}
+      space={data.Space.name}
+      kind="metrics"
+    />{/key}
 {:else if data.SpaceTab === "logs"}
   <WorkloadLogs data={data.Monitoring} />
+  {#key data.Organization + "/" + data.Space.name + "/logs"}<TelemetryQuery
+      organization={data.Organization}
+      space={data.Space.name}
+      kind="logs"
+    />{/key}
 {:else}
   <div class="metrics-grid overview-metrics">
     <a

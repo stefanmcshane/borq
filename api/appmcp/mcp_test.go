@@ -135,6 +135,11 @@ func TestToolDiscovery(t *testing.T) {
 	assert.True(!tools["RestartApp"].Annotations.IdempotentHint)
 	assert.True(!*tools["PlanAppRollback"].Annotations.DestructiveHint)
 	assert.True(tools["GetAppMetrics"].Annotations.ReadOnlyHint)
+	for _, name := range []string{"QuerySpaceLogs", "QuerySpaceMetrics"} {
+		assert.True(tools[name].Annotations.ReadOnlyHint)
+		assert.True(!*tools[name].Annotations.DestructiveHint)
+		assert.True(tools[name].Annotations.IdempotentHint)
+	}
 	assert.True(tools["GetChartDefaults"].Annotations.ReadOnlyHint)
 	assert.True(*tools["DeleteCustomChart"].Annotations.DestructiveHint)
 	assert.True(*tools["DeleteApp"].Annotations.DestructiveHint)

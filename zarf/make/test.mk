@@ -55,6 +55,14 @@ test-ui-browser: build install-ui ## Drive the embedded site in Chromium against
 test-apps: ## Run application manager tests, optionally with ARGS for focused checks.
 	$(GO_TEST_ENV) $(BORQ_GO) test ./business/server/apps ./foundations/kubeapps ./foundations/sqlite ./api/appapi ./api/appmcp ./api/appserver ./api/cli -count=1 $(ARGS)
 
+.PHONY: test-queries
+test-queries: ## Verify scoped raw telemetry queries and their API, MCP, CLI and UI boundaries.
+	$(GO_TEST_ENV) $(BORQ_GO) test ./foundations/observability ./business/server/apps ./api/appapi ./api/appmcp ./api/cli ./api/webui -run 'ScopedExpression|TelemetryQuery|PermissionTransportParity' -count=1 $(ARGS)
+
+.PHONY: test-queries-live
+test-queries-live: ## Verify raw aggregation and namespace isolation against disposable Loki and Prometheus containers.
+	$(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./foundations/observability -run '^TestTelemetryQueryStores$$' -count=1 -v -timeout=2m $(ARGS)
+
 .PHONY: test-app-ingress-migration
 test-app-ingress-migration: ## Verify Ingress retirement after real Gateway acceptance and certificate issuance on disposable K3s.
 	$(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/apps -run '^TestApplicationIngressMigrationIntegration$$' -v -count=1 -timeout=8m $(ARGS)

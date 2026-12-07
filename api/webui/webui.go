@@ -103,6 +103,7 @@ func NewHandler(api http.Handler) (http.Handler, error) {
 	mux.HandleFunc("GET /api/ui/postgres/operations/{operation}", web.postgresOperation)
 	mux.HandleFunc("GET /api/ui/application", web.applicationPanel)
 	mux.HandleFunc("GET /api/ui/space", web.applicationPanel)
+	mux.HandleFunc("POST /api/ui/telemetry-query", web.telemetryQuery)
 	mux.HandleFunc("GET /api/ui/custom-charts", web.applicationPanel)
 	mux.HandleFunc("GET /api/ui/custom-charts/repository", web.customChartRepository)
 	mux.HandleFunc("GET /api/ui/custom-charts/versions", web.customChartRepository)

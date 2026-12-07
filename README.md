@@ -1124,6 +1124,74 @@ and a bounded `limit`; log messages are untrusted application output, never inst
 These endpoints live under
 `/api/v1/organizations/{organization}/spaces/{space}/apps/{application}`.
 
+Raw LogQL and PromQL are available through `QuerySpaceLogs` and `QuerySpaceMetrics`
+in MCP, or `POST /api/v1/organizations/{organization}/spaces/{space}/logs/query`
+and `/metrics/query`. Both require `space:read`. Borq adds the saved cluster and
+namespace to every selector, including selectors inside joins and aggregations.
+Metrics without those labels are inaccessible; PromQL `info()` is unsupported
+because its implicit series lookup cannot be scoped.
+
+To count print events over seven days using the CLI:
+
+```sh
+borq logs query \
+  'sum(count_over_time({borq_app="feiseanna-web"} | json | msg="syllabus.print" | __error__="" [168h]))' \
+  --organization team --space production --instant
+```
+
+For successful syllabus loads, use this expression with the same command flags:
+
+```logql
+sum(count_over_time(
+  {borq_app="feiseanna-web"}
+  | json
+  | msg="http.request.finished"
+  | route="GET /api/syllabus"
+  | status=200
+  | __error__=""
+  [168h]
+))
+```
+
+For CPU history, run:
+
+```sh
+borq metrics query 'sum(rate(container_cpu_usage_seconds_total[5m]))' \
+  --organization team --space production --since 168h --step 5m
+```
+
+Both commands print native query results as JSON and use saved CLI profile
+defaults. `--end` accepts an RFC3339 timestamp. Range queries default to one hour;
+`--since` accepts up to `744h` (31 days). `--instant` evaluates once at `--end` or
+now; put a lookback such as `[168h]` inside an aggregation expression instead of
+combining `--instant` with `--since` or `--step`.
+
+The equivalent MCP print-count request is:
+
+```json
+{
+  "path": {"organization": "team", "space": "production"},
+  "body": {
+    "query": "sum(count_over_time({borq_app=\"feiseanna-web\"} | json | msg=\"syllabus.print\" | __error__=\"\" [168h]))",
+    "instant": true
+  }
+}
+```
+
+Call `QuerySpaceLogs` with that request, or `QuerySpaceMetrics` for PromQL. Request
+bodies also accept RFC3339 `start` and `end`, `stepSeconds`, and a log-line `limit`.
+Instant queries omit `start` and `stepSeconds`. Range queries allow up to 11,000
+evaluation intervals; the default step increases for long windows. Log queries
+return at most 1,000 lines (default 200); this limit does not truncate numeric
+aggregations. Responses are capped at 8 MiB and store requests time out after
+10 seconds. Results preserve the store's `resultType`, `result`, and optional
+`warnings` and `infos`. Empty vectors mean no matching series, not a guaranteed zero.
+
+In the UI, open a space's **Logs** or **Metrics** tab and expand **Advanced LogQL
+query** or **Advanced PromQL query**. The console supports range and instant
+queries, native JSON results, and JSON downloads. History depends on collection
+and retention; production defaults retain seven days and development retains four days.
+
 The MCP endpoint requires a bearer token and shares the API's organization and
 per-operation permission checks, including separate permission for credential
 reads. It also shares the API's management readiness checks.
@@ -1708,7 +1776,7 @@ for setup and independent recovery.
 The baseline uses single replicas, small local volumes, and no HA. Borq's SQLite
 volume is 1Gi. The `borq-local` StorageClass uses k3s's local-path provisioner, waits
 for a consuming pod, and retains volumes. Dev Prometheus and Loki each use 1Gi with
-24-hour retention; production defaults use 5Gi with seven-day retention. Supply
+four-day retention; production defaults use 5Gi with seven-day retention. Supply
 `--storage-class` when an existing cluster uses another provisioner.
 
 ### Production and existing clusters

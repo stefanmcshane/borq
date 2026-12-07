@@ -26,7 +26,7 @@ func TestPermissionTransportParity(t *testing.T) {
 	database, err := sqlite.New(t.Context(), file)
 	assert.NoErr(err)
 	organizationID := strings.Repeat("a", 32)
-	grants := []apps.Permission{apps.PermissionOrganizationRead, apps.PermissionClusterRead, apps.PermissionTokenCreate, apps.PermissionUserManage, apps.PermissionAddonRead, apps.PermissionAddonConfigure, apps.PermissionAddonDelete, apps.PermissionSpaceConfigure}
+	grants := []apps.Permission{apps.PermissionOrganizationRead, apps.PermissionClusterRead, apps.PermissionTokenCreate, apps.PermissionUserManage, apps.PermissionAddonRead, apps.PermissionAddonConfigure, apps.PermissionAddonDelete, apps.PermissionSpaceConfigure, apps.PermissionSpaceRead}
 	documents := []struct {
 		collection, key string
 		value           any
@@ -47,7 +47,12 @@ func TestPermissionTransportParity(t *testing.T) {
 	}
 	assert.NoErr(database.Commit(t.Context(), writes))
 	assert.NoErr(database.Close())
-	manager, err := apps.NewManager(t.Context(), apps.NewInput{DatabasePath: file})
+	queryStore := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1790812800,"42"]}]}}`))
+	}))
+	t.Cleanup(queryStore.Close)
+	manager, err := apps.NewManager(t.Context(), apps.NewInput{DatabasePath: file, PrometheusQueryUrl: queryStore.URL, LokiQueryUrl: queryStore.URL})
 	assert.NoErr(err)
 	t.Cleanup(func() { assert.NoErr(manager.Close()) })
 	login := apps.OrganizationLogin{Organization: "team", OrganizationID: organizationID, Issuer: "https://identity.example.test", Subject: "owner", Generation: "generation", ExpiresAt: time.Now().Add(time.Hour)}
@@ -96,6 +101,47 @@ func TestPermissionTransportParity(t *testing.T) {
 			assert.True(found)
 		})
 	}
+	t.Run("raw telemetry query authorization", func(t *testing.T) {
+		for _, kind := range []struct{ name, tool, query string }{
+			{"logs", "QuerySpaceLogs", `sum(count_over_time({borq_app="web"}[168h]))`},
+			{"metrics", "QuerySpaceMetrics", "vector(42)"},
+		} {
+			for _, test := range []struct {
+				name, organization string
+				principal          apps.Principal
+				status             int
+			}{
+				{"allowed", "team", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionSpaceRead}}, http.StatusOK},
+				{"no space grant", "team", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionAppRead}}, http.StatusForbidden},
+				{"cross organization", "other", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionSpaceRead}}, http.StatusForbidden},
+				{"workload", "team", apps.Principal{Workload: apps.WorkloadGrant{Name: "deployer", Organization: "team", Space: "dev", SpaceID: "own-space"}}, http.StatusForbidden},
+				{"anonymous", "team", apps.Principal{}, http.StatusUnauthorized},
+			} {
+				t.Run(kind.name+"/"+test.name, func(t *testing.T) {
+					assert := is.New(t)
+					dispatch := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+						if test.name != "anonymous" {
+							request = request.WithContext(apps.WithPrincipal(request.Context(), test.principal))
+						}
+						authorized.ServeHTTP(writer, request)
+					})
+					body := map[string]any{"query": kind.query, "instant": true, "end": "2026-10-01T12:00:00Z"}
+					encoded, err := json.Marshal(body)
+					assert.NoErr(err)
+					response := httptest.NewRecorder()
+					request := httptest.NewRequest(http.MethodPost, "/api/v1/organizations/"+test.organization+"/spaces/dev/"+kind.name+"/query", strings.NewReader(string(encoded)))
+					request.Header.Set("Content-Type", "application/json")
+					dispatch.ServeHTTP(response, request)
+					assert.Equal(response.Code, test.status)
+					ctx, session := connectTools(t, dispatch)
+					result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: kind.tool, Arguments: map[string]any{"path": map[string]any{"organization": test.organization, "space": "dev"}, "body": body}})
+					assert.NoErr(err)
+					assert.Equal(result.IsError, test.status >= 400)
+					assert.Equal(result.Content[0].(*mcp.TextContent).Text, response.Body.String())
+				})
+			}
+		}
+	})
 	t.Run("managed Pocket ID authorization", func(t *testing.T) {
 		for _, test := range []struct {
 			name, method, path, tool, arguments string

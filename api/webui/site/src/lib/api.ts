@@ -13,6 +13,15 @@ import {
 } from "./models";
 
 export const envelopeSchema = z.discriminatedUnion("component", [
+  z.object({
+    component: z.literal("telemetry-query"),
+    data: z.object({
+      resultType: z.enum(["streams", "vector", "matrix", "scalar", "string"]),
+      result: z.array(z.unknown()),
+      warnings: z.array(z.string()).optional(),
+      infos: z.array(z.string()).optional(),
+    }),
+  }),
   z.object({ component: z.literal("workspace"), data: pageDataSchema }),
   z.object({
     component: z.literal("application-editor"),

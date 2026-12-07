@@ -209,7 +209,7 @@ func (store Client) query(ctx context.Context, base, path string, parameters url
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("telemetry store returned HTTP %d", response.StatusCode)
+		return QueryError{StatusCode: response.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (8<<20)+1))
 	if err != nil || len(data) > 8<<20 {

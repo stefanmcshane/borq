@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyTelemetryQueries } from "./browser-telemetry-queries.mjs";
 
 async function verifyRowEdges(row) {
   await row.hover();
@@ -164,6 +165,7 @@ export async function verifySpaces({ page, origin, api }) {
   assert.equal(filtered.data.Range, "30m");
   assert.equal(filtered.data.Follow, false);
   assert.equal(filtered.data.Space, "dev");
+  await verifyTelemetryQueries({ page });
   await page.reload();
   await page
     .getByRole("heading", { name: "Space logs", exact: true })

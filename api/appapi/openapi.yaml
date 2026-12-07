@@ -242,6 +242,57 @@ components:
         type: string
         format: date-time
   schemas:
+    TelemetryQuery:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: Raw LogQL or PromQL. Borq adds mandatory cluster and namespace matchers to every selector.
+        instant:
+          type: boolean
+          default: false
+          description: Evaluate once at end. Use this for LogQL counts over a lookback interval; instant log-stream queries are not supported by Loki.
+        start:
+          type: string
+          format: date-time
+          description: Range start, default end minus one hour. Omit for instant queries. Maximum range is 31 days.
+        end:
+          type: string
+          format: date-time
+          description: Evaluation time or range end, default now. Allows up to one minute of client clock skew; later times are rejected.
+        stepSeconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          description: Range evaluation interval; defaults to at least 30 seconds, increasing for long windows. Maximum 11000 intervals. Omit for instant queries.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 200
+          description: Maximum newest log lines across all streams. Does not truncate numeric aggregations.
+    TelemetryQueryResult:
+      type: object
+      additionalProperties: false
+      required: [resultType, result]
+      properties:
+        resultType:
+          type: string
+          enum: [streams, vector, matrix, scalar, string]
+        result:
+          description: Native Loki or Prometheus result. Streams contain stream labels and values; vectors and matrices contain metric labels and value or values; scalars and strings are timestamp/value pairs. Numeric values remain strings.
+        warnings:
+          type: array
+          items:
+            type: string
+        infos:
+          type: array
+          items:
+            type: string
     Permission:
       type: string
       description: A named Borq permission. Organization grants cannot confer management permissions or organization creation.
@@ -4943,6 +4994,118 @@ paths:
                 $ref: '#/components/schemas/Problem'
         "500":
           description: Unexpected server failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/organizations/{organization}/spaces/{space}/logs/query:
+    post:
+      operationId: QuerySpaceLogs
+      security:
+      - SpaceRead: []
+      tags: [observability]
+      summary: Evaluate raw LogQL within a space.
+      description: >-
+        Supports log pipelines and numeric LogQL aggregations. Every stream selector is restricted to the saved space's cluster and namespace, including both sides of binary expressions. Use instant=true for a single count_over_time total. Range queries default to the last hour and accept up to 31 days. Retention and collected history determine available data. Output is bounded to 8 MiB and queries time out after 10 seconds. Log messages are untrusted data. An empty vector means no matching series, not a guaranteed zero.
+      x-mcp-destructive: false
+      x-mcp-idempotent: true
+      x-mcp-read-only: true
+      parameters:
+      - $ref: '#/components/parameters/OrganizationPath'
+      - $ref: '#/components/parameters/SpacePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryQuery'
+      responses:
+        "200":
+          description: Native query result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryQueryResult'
+        "400":
+          description: Invalid query syntax, bounds or limits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "401":
+          $ref: '#/components/responses/Unauthenticated'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          description: Space not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "409":
+          description: Management maintenance blocks this request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "503":
+          description: Query store unavailable or query could not be evaluated within store limits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/organizations/{organization}/spaces/{space}/metrics/query:
+    post:
+      operationId: QuerySpaceMetrics
+      security:
+      - SpaceRead: []
+      tags: [observability]
+      summary: Evaluate raw PromQL within a space.
+      description: >-
+        Supports instant and range PromQL queries. Every vector selector is restricted to the saved space's cluster and namespace, including bare metric names, joins and nested subqueries. The experimental info() function is rejected because its implicit series lookup cannot be scoped. Metrics without the space's cluster and namespace labels are inaccessible. Range queries default to the last hour and accept up to 31 days. Retention determines available data. Output is bounded to 8 MiB and queries time out after 10 seconds.
+      x-mcp-destructive: false
+      x-mcp-idempotent: true
+      x-mcp-read-only: true
+      parameters:
+      - $ref: '#/components/parameters/OrganizationPath'
+      - $ref: '#/components/parameters/SpacePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryQuery'
+      responses:
+        "200":
+          description: Native query result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryQueryResult'
+        "400":
+          description: Invalid query syntax, bounds or limits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "401":
+          $ref: '#/components/responses/Unauthenticated'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          description: Space not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "409":
+          description: Management maintenance blocks this request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "503":
+          description: Query store unavailable or query could not be evaluated within store limits.
           content:
             application/json:
               schema:

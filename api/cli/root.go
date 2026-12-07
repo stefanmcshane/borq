@@ -43,6 +43,7 @@ func NewRootCommand(ctx context.Context, log logger.Logger, cfg Config) *cobra.C
 	command.AddCommand(newClientConfigCommand())
 	command.AddCommand(newLoginCommand(), newLogoutCommand())
 	command.AddCommand(newVersionCommand(cfg.Version))
+	command.AddCommand(newTelemetryCommand("logs"), newTelemetryCommand("metrics"))
 	command.AddCommand(newTemplateCommand())
 	addConfigurationTemplates(command)
 
