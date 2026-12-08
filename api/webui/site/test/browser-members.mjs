@@ -84,10 +84,10 @@ export async function verifyOrganizationMembers({ page, origin, api, issuer }) {
       .click();
     await creation.getByLabel("Role name", { exact: true }).fill("Viewer");
     for (const permission of [
-      "organization:read",
-      "cluster:read",
-      "space:read",
-      "app:read",
+      "View organization",
+      "View clusters",
+      "View spaces",
+      "View applications",
     ]) {
       await creation.getByLabel(permission, { exact: true }).check();
     }
@@ -128,7 +128,7 @@ export async function verifyOrganizationMembers({ page, origin, api, issuer }) {
       name: "Role Viewer",
       exact: true,
     });
-    await rolePanel.getByLabel("app:read", { exact: true }).uncheck();
+    await rolePanel.getByLabel("View applications", { exact: true }).uncheck();
     await rolePanel
       .getByRole("button", { name: "Save role", exact: true })
       .click();

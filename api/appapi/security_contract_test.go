@@ -2,6 +2,8 @@ package appapi
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/getkin/kin-openapi/openapi3"
@@ -44,6 +46,32 @@ func TestApiPermissionContract(t *testing.T) {
 			_, err := operationSecurity(specification, &openapi3.Operation{OperationID: "NewOperation", Security: test.requirements})
 			is.New(t).True(err != nil)
 		})
+	}
+}
+
+// TestOrganizationPermissionCatalog catches stale generated contracts when the browser catalog changes.
+func TestOrganizationPermissionCatalog(t *testing.T) {
+	assert := is.New(t)
+	raw, err := os.ReadFile("../../business/server/apps/permissions.json")
+	assert.NoErr(err)
+	var catalog struct {
+		Organization []apps.PermissionDetail
+		Installation []string
+	}
+	assert.NoErr(json.Unmarshal(raw, &catalog))
+	assert.Equal(apps.OrganizationPermissionCatalog(), catalog.Organization)
+	specification, err := GetSwagger()
+	assert.NoErr(err)
+	var values []any
+	for _, permission := range catalog.Organization {
+		values = append(values, string(permission.Value))
+	}
+	assert.Equal(specification.Components.Schemas["Permission"].Value.Enum, values)
+	assert.Equal(specification.Components.Schemas["GrantedPermission"].Value.Enum, append([]any{"*"}, values...))
+	assert.Equal(len(specification.Components.SecuritySchemes), len(catalog.Organization)+len(catalog.Installation))
+	for _, permission := range catalog.Installation {
+		assert.True(apps.ValidPermission(apps.Permission(permission)))
+		assert.True(!apps.Permission(permission).OrganizationScoped())
 	}
 }
 

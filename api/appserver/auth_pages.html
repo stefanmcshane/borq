@@ -65,11 +65,22 @@
       {{range .Scopes}}
         <div class="consent-permission">
         <label class="checkbox-label">
-          <input class="checkbox" type="checkbox" name="permissions" value="{{.Value}}"{{if not $.Message}} checked{{end}} aria-describedby="description-{{.Value}}">
+          <input class="checkbox" type="checkbox" name="permissions" value="{{.Value}}"{{if and .Default (not $.Message)}} checked{{end}} aria-describedby="description-{{.Value}}">
           <span>{{.Label}}</span>
         </label>
         <p class="field-help" id="description-{{.Value}}">{{.Description}}</p>
         </div>
+      {{end}}
+      {{if .Unavailable}}
+        <details>
+          <summary>Unavailable permissions ({{len .Unavailable}})</summary>
+          {{range .Unavailable}}
+          <div class="consent-permission">
+            <label class="checkbox-label"><input class="checkbox" type="checkbox" value="{{.Value}}" disabled aria-describedby="reason-{{.Value}}"> <span>{{.Label}}</span></label>
+            <p class="field-help" id="reason-{{.Value}}">{{.Unavailable}}</p>
+          </div>
+          {{end}}
+        </details>
       {{end}}
     </fieldset>
     <p class="field-help">After approval, Borq returns you to <code>{{.Redirect}}</code>.</p>

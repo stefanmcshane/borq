@@ -17,43 +17,17 @@ import (
 
 type Permission string
 
-const (
-	PermissionOrganizationRead      Permission = "organization:read"
-	PermissionOrganizationCreate    Permission = "organization:create"
-	PermissionOrganizationConfigure Permission = "organization:configure"
-	PermissionClusterRead           Permission = "cluster:read"
-	PermissionClusterLink           Permission = "cluster:link"
-	PermissionClusterConfigure      Permission = "cluster:configure"
-	PermissionClusterCredentials    Permission = "cluster:credentials"
-	PermissionSpaceRead             Permission = "space:read"
-	PermissionSpaceConfigure        Permission = "space:configure"
-	PermissionAppRead               Permission = "app:read"
-	PermissionAppDeploy             Permission = "app:deploy"
-	PermissionAppDelete             Permission = "app:delete"
-	PermissionSecretRead            Permission = "secret:read"
-	PermissionSecretWrite           Permission = "secret:write"
-	PermissionDatabaseRead          Permission = "database:read"
-	PermissionDatabaseConfigure     Permission = "database:configure"
-	PermissionDatabaseRestore       Permission = "database:restore"
-	PermissionDatabaseDelete        Permission = "database:delete"
-	PermissionAddonRead             Permission = "addon:read"
-	PermissionAddonConfigure        Permission = "addon:configure"
-	PermissionAddonDelete           Permission = "addon:delete"
-	PermissionManagementRead        Permission = "management:read"
-	PermissionManagementConfigure   Permission = "management:configure"
-	PermissionTokenCreate           Permission = "token:create"
-	PermissionUserManage            Permission = "user:manage"
-)
-
 // Principal is supplied only by authenticated transport boundaries, never decoded
 // from a request. Admin credentials are installation-wide; user grants are bound
 // to an immutable organization and verified provider identity.
 type Principal struct {
-	Admin       bool
-	Login       OrganizationLogin
-	Workload    WorkloadGrant
-	Permissions []Permission
-	tokenKey    string
+	Admin         bool
+	Login         OrganizationLogin
+	Workload      WorkloadGrant
+	Permissions   []Permission
+	tokenKey      string
+	oauthResource string
+	oauthClientID string
 }
 
 // WorkloadGrant identifies a machine and the one space it may deploy to.
@@ -78,18 +52,9 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 	return principal, ok
 }
 
+// ValidPermission recognizes permissions used by organization and installation routes.
 func ValidPermission(permission Permission) bool {
-	switch permission {
-	case PermissionOrganizationRead, PermissionOrganizationCreate, PermissionOrganizationConfigure,
-		PermissionClusterRead, PermissionClusterLink, PermissionClusterConfigure, PermissionClusterCredentials,
-		PermissionSpaceRead, PermissionSpaceConfigure, PermissionAppRead, PermissionAppDeploy, PermissionAppDelete,
-		PermissionSecretRead, PermissionSecretWrite, PermissionDatabaseRead, PermissionDatabaseConfigure,
-		PermissionDatabaseRestore, PermissionDatabaseDelete, PermissionAddonRead, PermissionAddonConfigure,
-		PermissionAddonDelete, PermissionManagementRead, PermissionManagementConfigure, PermissionTokenCreate, PermissionUserManage:
-		return true
-	default:
-		return false
-	}
+	return permission.installationOnly() || permission.OrganizationScoped()
 }
 
 func (manager Manager) Authorize(ctx context.Context, permission Permission, organization string) error {
@@ -111,8 +76,7 @@ func (manager Manager) Authorize(ctx context.Context, permission Permission, org
 	}
 	// Organization grants, including wildcard legacy grants, cannot confer
 	// installation administration or authority to create another organization.
-	switch permission {
-	case PermissionManagementRead, PermissionManagementConfigure, PermissionOrganizationCreate:
+	if permission.installationOnly() {
 		return accessDenied(fmt.Sprintf("%s requires an installation administrator credential", permission))
 	}
 	if organization == "" || organization != principal.Login.Organization {
@@ -169,6 +133,7 @@ var (
 )
 
 type apiTokenRecord struct {
+	OAuthResource   string            `json:"oauthResource,omitempty"`
 	OAuthClientID   string            `json:"oauthClientId,omitempty"`
 	PermissionLimit []Permission      `json:"permissionLimit,omitempty"`
 	Name            string            `json:"name,omitempty"`
@@ -179,6 +144,8 @@ type apiTokenRecord struct {
 }
 
 type CreateApiTokenInput struct {
+	// OAuthResource binds the bearer to the verified public origin and resource path.
+	OAuthResource string `json:"-"`
 	// OAuthClientID identifies the verified client to the owner when editing its access.
 	OAuthClientID string `json:"-"`
 	// PermissionLimit records the scopes requested by an OAuth client for subsequent account edits.
@@ -223,26 +190,63 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 	if expires.After(principal.Login.ExpiresAt) {
 		expires = principal.Login.ExpiresAt
 	}
-	value := "borq_user_" + rand.Text() + rand.Text()
+	if principal.oauthResource != "" {
+		// A delegated token must stay within the client's audience and approved grants.
+		input.OAuthResource = principal.oauthResource
+		input.OAuthClientID = principal.oauthClientID
+		input.PermissionLimit = input.Permissions
+	}
+	prefix := "borq_user_"
+	var writes []sqlite.Write
+	if input.OAuthResource != "" {
+		var err error
+		writes, err = manager.oauthTokenSlot(ctx)
+		if err != nil {
+			return ApiToken{}, err
+		}
+		prefix = "borq_mcp_"
+		if input.OAuthClientID == CliOAuthClient {
+			prefix = "borq_cli_"
+		}
+	}
+	value := prefix + rand.Text() + rand.Text()
 	digest := sha256.Sum256([]byte(value))
-	stored := apiTokenRecord{OAuthClientID: input.OAuthClientID, PermissionLimit: slices.Clone(input.PermissionLimit), Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires}
+	stored := apiTokenRecord{
+		OAuthResource: input.OAuthResource, OAuthClientID: input.OAuthClientID, PermissionLimit: slices.Clone(input.PermissionLimit),
+		Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires,
+	}
 	write, err := documentWrite("api-token", hex.EncodeToString(digest[:]), stored, 0)
 	if err != nil {
 		return ApiToken{}, err
 	}
-	if err := manager.database.Commit(ctx, []sqlite.Write{write}); err != nil {
+	if err := manager.database.Commit(ctx, append(writes, write)); err != nil {
 		return ApiToken{}, err
 	}
 	return ApiToken{Token: value, ExpiresAt: expires}, nil
 }
 
 func (manager Manager) AuthenticateApiToken(ctx context.Context, token string) (Principal, error) {
-	if !strings.HasPrefix(token, "borq_user_") || len(token) > 128 {
+	if !strings.HasPrefix(token, "borq_user_") {
+		return Principal{}, ErrUnauthenticated
+	}
+	return manager.authenticateToken(ctx, token, "")
+}
+
+// AuthenticateOAuthToken verifies the token for the exact resource selected by the transport.
+func (manager Manager) AuthenticateOAuthToken(ctx context.Context, token, resource string) (Principal, error) {
+	if resource == "" {
+		return Principal{}, ErrUnauthenticated
+	}
+	return manager.authenticateToken(ctx, token, resource)
+}
+
+func (manager Manager) authenticateToken(ctx context.Context, token, resource string) (Principal, error) {
+	if len(token) > 128 {
 		return Principal{}, ErrUnauthenticated
 	}
 	digest := sha256.Sum256([]byte(token))
 	stored, _, err := loadDocument[apiTokenRecord](ctx, manager.database, "api-token", hex.EncodeToString(digest[:]))
-	if err != nil || !time.Now().Before(stored.ExpiresAt) || manager.ValidateOrganizationLogin(ctx, stored.Login) != nil {
+	if err != nil || stored.OAuthResource != resource || !time.Now().Before(stored.ExpiresAt) || manager.ValidateOrganizationLogin(ctx, stored.Login) != nil {
 		return Principal{}, ErrUnauthenticated
 	}
 	for _, permission := range stored.Permissions {
@@ -254,5 +258,8 @@ func (manager Manager) AuthenticateApiToken(ctx context.Context, token string) (
 	if stored.Login.ExpiresAt.After(stored.ExpiresAt) {
 		stored.Login.ExpiresAt = stored.ExpiresAt
 	}
-	return Principal{Login: stored.Login, Permissions: slices.Clone(stored.Permissions), tokenKey: hex.EncodeToString(digest[:])}, nil
+	return Principal{
+		Login: stored.Login, Permissions: slices.Clone(stored.Permissions), tokenKey: hex.EncodeToString(digest[:]),
+		oauthResource: stored.OAuthResource, oauthClientID: stored.OAuthClientID,
+	}, nil
 }

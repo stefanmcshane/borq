@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -52,35 +53,26 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 			return
 		}
 	}
-	prefix, event := "borq_mcp_", "mcp_oauth_token_issued"
-	if code.authorization.client.ID == cliOAuthClient {
-		prefix, event = "borq_cli_", "cli_oauth_token_issued"
-	}
-	value := prefix + oidcRandom() + oidcRandom()
-	auth.oauth.mutex.Lock()
-	auth.oauth.expire()
-	if len(auth.oauth.tokens) >= 1024 {
-		auth.oauth.mutex.Unlock()
-		oauthProblem(writer, request, http.StatusServiceUnavailable, "token", "temporarily_unavailable", "Too many active OAuth tokens. Retry after existing tokens expire.")
-		return
-	}
-	// Keep issuance within the same capacity check, and reuse durable token
-	// revocation and queued-operation authorization behind the resource-bound handle.
 	clientName := []rune(strings.TrimSpace(code.authorization.client.Name))
 	token, err := auth.manager.CreateApiToken(ctx, apps.CreateApiTokenInput{
 		Name: string(clientName[:min(len(clientName), 100)]), Permissions: code.principal.Permissions,
-		OAuthClientID: code.authorization.client.ID, PermissionLimit: code.authorization.scopes, ExpiresInSeconds: 3600,
+		OAuthResource: code.authorization.resource, OAuthClientID: code.authorization.client.ID, PermissionLimit: code.authorization.scopes, ExpiresInSeconds: 3600,
 	})
+	if errors.Is(err, apps.ErrOAuthTokenCapacity) {
+		oauthProblem(writer, request, http.StatusServiceUnavailable, "token", "temporarily_unavailable", "Too many active OAuth tokens. Retry after existing tokens expire.")
+		return
+	}
 	if err != nil {
-		auth.oauth.mutex.Unlock()
 		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization access changed. Start sign-in again.")
 		return
 	}
-	auth.oauth.tokens[sha256.Sum256([]byte(value))] = oauthAccess{credential: token.Token, resource: code.authorization.resource, expires: token.ExpiresAt}
-	auth.oauth.mutex.Unlock()
 	scopeNames := make([]string, len(code.principal.Permissions))
 	for index, permission := range code.principal.Permissions {
 		scopeNames[index] = string(permission)
+	}
+	event := "mcp_oauth_token_issued"
+	if code.authorization.client.ID == apps.CliOAuthClient {
+		event = "cli_oauth_token_issued"
 	}
 	slog.InfoContext(request.Context(), event, "method", request.Method, "path", request.URL.Path, "status", http.StatusOK)
 	oauthJSON(writer, struct {
@@ -88,7 +80,7 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 		TokenType   string `json:"token_type"`
 		ExpiresIn   int    `json:"expires_in"`
 		Scope       string `json:"scope"`
-	}{value, "Bearer", int(time.Until(token.ExpiresAt).Seconds()), strings.Join(scopeNames, " ")})
+	}{token.Token, "Bearer", int(time.Until(token.ExpiresAt).Seconds()), strings.Join(scopeNames, " ")})
 }
 
 func (auth *authentication) oauthAuthenticate(request *http.Request, token string) (apps.Principal, bool) {
@@ -97,7 +89,8 @@ func (auth *authentication) oauthAuthenticate(request *http.Request, token strin
 	switch {
 	case path == "/api/mcp" && strings.HasPrefix(token, "borq_mcp_"):
 		resourcePath = "/api/mcp"
-	case (strings.HasPrefix(path, "/api/v1/") || path == "/api/auth/session") && strings.HasPrefix(token, "borq_cli_"):
+	case strings.HasPrefix(token, "borq_cli_") && (strings.HasPrefix(path, "/api/v1/") || path == "/api/auth/session" ||
+		(path == "/api/auth/tokens" && request.Method == http.MethodPost)):
 		resourcePath = "/api/v1"
 	default:
 		return apps.Principal{}, false
@@ -105,13 +98,10 @@ func (auth *authentication) oauthAuthenticate(request *http.Request, token strin
 	if len(token) > 128 {
 		return apps.Principal{}, false
 	}
-	auth.oauth.mutex.Lock()
-	access, ok := auth.oauth.tokens[sha256.Sum256([]byte(token))]
-	auth.oauth.mutex.Unlock()
 	origin, err := auth.oauthOrigin(request.Context(), request)
-	if !ok || err != nil || access.resource != origin+resourcePath || !time.Now().Before(access.expires) {
+	if err != nil {
 		return apps.Principal{}, false
 	}
-	principal, err := auth.manager.AuthenticateApiToken(request.Context(), access.credential)
+	principal, err := auth.manager.AuthenticateOAuthToken(request.Context(), token, origin+resourcePath)
 	return principal, err == nil
 }

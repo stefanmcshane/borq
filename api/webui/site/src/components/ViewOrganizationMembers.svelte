@@ -169,9 +169,8 @@
         >
         <RolePermissions
           available={data.MemberPermissions}
-          selected={role.permissions.includes("*")
-            ? data.MemberPermissions
-            : role.permissions}
+          selected={role.permissions}
+          editingRole
         />
         <div class="form-actions">
           <button class="btn" type="submit">Save role</button>

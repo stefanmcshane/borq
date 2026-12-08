@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,24 +12,19 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stefanmcshane/borq/api/appapi"
-	"github.com/stefanmcshane/borq/api/webui"
 	"github.com/stefanmcshane/borq/business/server/apps"
 	"github.com/stefanmcshane/borq/foundations/oidc"
 )
 
-const oauthDefaultScope = "organization:read cluster:read space:read app:read"
-
-// Like browser sessions, OAuth grants are process-local and revoked on restart.
+// Pending consent and single-use authorization codes expire with the process.
 type oauthState struct {
-	mutex   sync.Mutex
-	client  http.Client
-	details map[string]webui.PermissionDetail
-	scopes  []string
-	fetches chan struct{}
-	pending map[[32]byte]oauthAuthorization
-	codes   map[[32]byte]oauthCode
-	tokens  map[[32]byte]oauthAccess
+	mutex        sync.Mutex
+	client       http.Client
+	defaultScope string
+	scopes       []string
+	fetches      chan struct{}
+	pending      map[[32]byte]oauthAuthorization
+	codes        map[[32]byte]oauthCode
 }
 
 type oauthAuthorization struct {
@@ -47,38 +41,17 @@ type oauthCode struct {
 	expires       time.Time
 }
 
-type oauthAccess struct {
-	credential string
-	resource   string
-	expires    time.Time
-}
-
-func newOAuthState() (*oauthState, error) {
-	details, err := webui.PermissionDetails()
-	if err != nil {
-		return nil, err
-	}
-	specification, err := appapi.GetSwagger()
-	if err != nil {
-		return nil, err
-	}
+func newOAuthState() *oauthState {
 	scopes := []string{}
-	for _, value := range specification.Components.Schemas["Permission"].Value.Enum {
-		permission := apps.Permission(value.(string))
-		if oauthPermission(permission) {
-			if details[string(permission)].Label == "" {
-				return nil, fmt.Errorf("missing consent label for %s", permission)
-			}
-			scopes = append(scopes, string(permission))
+	defaults := []string{}
+	for _, permission := range apps.OrganizationPermissionCatalog() {
+		scopes = append(scopes, string(permission.Value))
+		if permission.Default {
+			defaults = append(defaults, string(permission.Value))
 		}
 	}
-	return &oauthState{client: newOAuthHttpClient(), details: details, scopes: scopes, fetches: make(chan struct{}, 8),
-		pending: map[[32]byte]oauthAuthorization{}, codes: map[[32]byte]oauthCode{}, tokens: map[[32]byte]oauthAccess{}}, nil
-}
-
-func oauthPermission(permission apps.Permission) bool {
-	return apps.ValidPermission(permission) && permission != apps.PermissionManagementRead && permission != apps.PermissionManagementConfigure &&
-		permission != apps.PermissionOrganizationCreate && permission != apps.PermissionTokenCreate
+	return &oauthState{client: newOAuthHttpClient(), defaultScope: strings.Join(defaults, " "), scopes: scopes, fetches: make(chan struct{}, 8),
+		pending: map[[32]byte]oauthAuthorization{}, codes: map[[32]byte]oauthCode{}}
 }
 
 func oauthPublicPath(path string) bool {
@@ -148,7 +121,7 @@ func (auth *authentication) oauthResourceMetadata(writer http.ResponseWriter, re
 		AuthorizationServers []string `json:"authorization_servers"`
 		Scopes               []string `json:"scopes_supported"`
 		BearerMethods        []string `json:"bearer_methods_supported"`
-	}{origin + "/api/mcp", []string{origin}, strings.Fields(oauthDefaultScope), []string{"header"}})
+	}{origin + "/api/mcp", []string{origin}, auth.oauth.scopes, []string{"header"}})
 }
 
 func (auth *authentication) oauthServerMetadata(writer http.ResponseWriter, request *http.Request) {
@@ -182,11 +155,6 @@ func (state *oauthState) expire() {
 	for key, code := range state.codes {
 		if !now.Before(code.expires) {
 			delete(state.codes, key)
-		}
-	}
-	for key, token := range state.tokens {
-		if !now.Before(token.expires) {
-			delete(state.tokens, key)
 		}
 	}
 }

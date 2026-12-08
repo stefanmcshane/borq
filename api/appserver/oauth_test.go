@@ -201,6 +201,11 @@ func TestMcpOAuthDiscovery(t *testing.T) {
 		var metadata map[string]any
 		assert.NoErr(json.NewDecoder(response.Body).Decode(&metadata))
 		response.Body.Close()
+		var scopes []any
+		for _, permission := range apps.OrganizationPermissionCatalog() {
+			scopes = append(scopes, string(permission.Value))
+		}
+		assert.Equal(metadata["scopes_supported"], scopes)
 		if strings.Contains(path, "authorization-server") {
 			assert.Equal(metadata["issuer"], fixture.server.URL)
 			assert.Equal(metadata["client_id_metadata_document_supported"], true)
@@ -277,8 +282,7 @@ func TestMcpOAuthGrantGuards(t *testing.T) {
 	})
 }
 
-// TestMcpOAuthAccessIsolation proves consent cannot become API, administrator,
-// cross-organization or cross-origin access, and expired tokens are rejected.
+// TestMcpOAuthAccessIsolation confines MCP credentials to the authorized origin and API.
 func TestMcpOAuthAccessIsolation(t *testing.T) {
 	assert := is.New(t)
 	fixture := newOAuthFixture(t)
@@ -293,18 +297,11 @@ func TestMcpOAuthAccessIsolation(t *testing.T) {
 		response := authenticationCall(fixture.runtime.http.Handler, http.MethodGet, fixture.server.URL+path, "", token)
 		assert.Equal(response.Code, http.StatusUnauthorized)
 	}
-	request := httptest.NewRequest(http.MethodPost, "https://other.example/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	request := httptest.NewRequest(http.MethodPost, "http://localhost:43210/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	request.Header.Set("Authorization", "Bearer "+token)
 	response := httptest.NewRecorder()
 	fixture.runtime.http.Handler.ServeHTTP(response, request)
 	assert.Equal(response.Code, http.StatusUnauthorized)
-	digest := sha256.Sum256([]byte(token))
-	fixture.runtime.authentication.oauth.mutex.Lock()
-	access := fixture.runtime.authentication.oauth.tokens[digest]
-	access.expires = time.Now().Add(-time.Second)
-	fixture.runtime.authentication.oauth.tokens[digest] = access
-	fixture.runtime.authentication.oauth.mutex.Unlock()
-	assert.Equal(authenticationCall(fixture.runtime.http.Handler, http.MethodGet, fixture.server.URL+"/api/mcp", "", token).Code, http.StatusUnauthorized)
 }
 
 func (fixture oauthFixture) mcpStatus(token string) int {
@@ -329,7 +326,7 @@ func TestMcpOAuthAuthorizationGuards(t *testing.T) {
 		{"callback", "redirect_uri", "https://client.example/callback/other", "invalid_client"},
 		{"wildcard scope", "scope", "*", "invalid_scope"},
 		{"installation scope", "scope", "management:configure", "invalid_scope"},
-		{"token delegation", "scope", "token:create", "invalid_scope"},
+		{"unknown scope", "scope", "unknown:permission", "invalid_scope"},
 		{"duplicate scope", "scope", "organization:read organization:read", "invalid_scope"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -412,12 +409,13 @@ func TestMcpOAuthConsentPartialRole(t *testing.T) {
 	fixture.browser.Jar, err = cookiejar.New(nil)
 	assert.NoErr(err)
 
-	address, verifier := fixture.authorization("organization:read app:deploy")
+	address, verifier := fixture.authorization("organization:read token:create app:deploy")
 	csrf := fixture.consent(t, address)
 	status, _, body := oauthGet(t, fixture.browser, fixture.server.URL+"/api/auth/oauth/consent")
 	assert.Equal(status, http.StatusOK)
-	assert.True(strings.Contains(body, "View organization"))
-	assert.True(!strings.Contains(body, "Deploy applications"))
+	assert.True(strings.Contains(body, `value="organization:read" checked`))
+	assert.True(strings.Contains(body, `name="permissions" value="token:create" aria-describedby=`))
+	assert.True(strings.Contains(body, `value="app:deploy" disabled`))
 	response, err := fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{
 		"decision": {"allow"}, "csrf": {csrf}, "permissions": {"app:deploy"},
 	})
@@ -464,9 +462,8 @@ func TestMcpOAuthMemberRevocation(t *testing.T) {
 	assert.Equal(fixture.mcpStatus(token), http.StatusUnauthorized)
 }
 
-// TestMcpOAuthRestartRequiresSignIn reopens the same durable organization state
-// while proving a previous process's MCP handle cannot authorize a new server.
-func TestMcpOAuthRestartRequiresSignIn(t *testing.T) {
+// TestMcpOAuthRestart authenticates the issued bearer against the reopened database.
+func TestMcpOAuthRestart(t *testing.T) {
 	assert := is.New(t)
 	fixture := newOAuthFixture(t)
 	values, _ := fixture.grant(t)
@@ -479,9 +476,8 @@ func TestMcpOAuthRestartRequiresSignIn(t *testing.T) {
 	reopened, err := New(t.Context(), fixture.input)
 	assert.NoErr(err)
 	defer reopened.Close()
-	metadata := authenticationCall(reopened.http.Handler, http.MethodGet, fixture.server.URL+"/.well-known/oauth-protected-resource", "", "")
-	assert.Equal(metadata.Code, http.StatusOK)
-	assert.Equal(authenticationCall(reopened.http.Handler, http.MethodGet, fixture.server.URL+"/api/mcp", "", token).Code, http.StatusUnauthorized)
+	fixture.runtime = reopened
+	assert.Equal(fixture.mcpStatus(token), http.StatusOK)
 }
 
 // TestMcpOAuthConsentAuthority denies bootstrap administrator sessions and
@@ -544,7 +540,7 @@ func TestCliBrowserOAuth(t *testing.T) {
 	verifier := oauth2.GenerateVerifier()
 	query := url.Values{"response_type": {"code"}, "client_id": {"borq-cli"}, "redirect_uri": {callback},
 		"resource": {resource}, "code_challenge_method": {"S256"}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)},
-		"scope": {"organization:read"}, "state": {"cli-state"}}
+		"scope": {"organization:read token:create"}, "state": {"cli-state"}}
 	path := fixture.server.URL + "/api/auth/oauth/authorize?"
 	query.Set("redirect_uri", "https://other.example/callback")
 	status, _, _ := oauthGet(t, fixture.browser, path+query.Encode())
@@ -552,7 +548,7 @@ func TestCliBrowserOAuth(t *testing.T) {
 
 	query.Set("redirect_uri", callback)
 	csrf := fixture.consent(t, path+query.Encode())
-	redirect := fixture.approveTo(t, csrf, "allow", callback, "organization:read")
+	redirect := fixture.approveTo(t, csrf, "allow", callback, "organization:read", "token:create")
 	assert.Equal(redirect.Query().Get("state"), "cli-state")
 	status, result := fixture.exchange(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {"borq-cli"},
 		"redirect_uri": {callback}, "resource": {resource}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier}})
@@ -562,4 +558,11 @@ func TestCliBrowserOAuth(t *testing.T) {
 	handler := fixture.runtime.http.Handler
 	assert.Equal(authenticationCall(handler, http.MethodGet, fixture.server.URL+"/api/v1/organizations", "", token).Code, http.StatusOK)
 	assert.Equal(authenticationCall(handler, http.MethodPost, fixture.server.URL+"/api/mcp", "{}", token).Code, http.StatusUnauthorized)
+	created := authenticationCall(handler, http.MethodPost, fixture.server.URL+"/api/auth/tokens",
+		`{"permissions":["organization:read"],"expiresInSeconds":3600}`, token)
+	assert.Equal(created.Code, http.StatusOK)
+	var child apps.ApiToken
+	assert.NoErr(json.Unmarshal(created.Body.Bytes(), &child))
+	assert.Equal(authenticationCall(handler, http.MethodGet, fixture.server.URL+"/api/v1/organizations", "", child.Token).Code, http.StatusOK)
+	assert.Equal(authenticationCall(handler, http.MethodPost, fixture.server.URL+"/api/mcp", "{}", child.Token).Code, http.StatusUnauthorized)
 }

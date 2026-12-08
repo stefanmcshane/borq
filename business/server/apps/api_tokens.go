@@ -3,6 +3,7 @@ package apps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -141,4 +142,39 @@ func (manager Manager) UpdateApiTokenPermissions(ctx context.Context, id string,
 		return err
 	}
 	return translateStoreError(manager.database.Commit(ctx, []sqlite.Write{write}))
+}
+
+// CliOAuthClient identifies Borq's built-in loopback OAuth client.
+const CliOAuthClient = "borq-cli"
+
+// ErrOAuthTokenCapacity reports exhaustion of the active OAuth token limit.
+var ErrOAuthTokenCapacity = errors.New("too many active OAuth tokens")
+
+// The manager holds its write lock through the capacity check and issuance commit.
+func (manager Manager) oauthTokenSlot(ctx context.Context) ([]sqlite.Write, error) {
+	records, err := manager.database.List(ctx, "api-token")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	active := 0
+	var expired []sqlite.Write
+	for _, record := range records {
+		var token apiTokenRecord
+		if err := json.Unmarshal(record.Value, &token); err != nil {
+			return nil, err
+		}
+		if token.OAuthResource == "" {
+			continue
+		}
+		if now.Before(token.ExpiresAt) {
+			active++
+		} else {
+			expired = append(expired, sqlite.Write{Collection: "api-token", Key: record.Key, ExpectedRevision: record.Revision, Delete: true})
+		}
+	}
+	if active >= 1024 {
+		return nil, ErrOAuthTokenCapacity
+	}
+	return expired, nil
 }

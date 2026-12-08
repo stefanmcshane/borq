@@ -19,12 +19,6 @@ components:
       bearerFormat: Borq token or session
       description: "Requires organization:read. The installation administrator retains recovery access."
       x-borq-permission: "organization:read"
-    OrganizationCreate:
-      type: http
-      scheme: bearer
-      bearerFormat: Borq token or session
-      description: "Requires organization:create. The installation administrator retains recovery access."
-      x-borq-permission: "organization:create"
     OrganizationConfigure:
       type: http
       scheme: bearer
@@ -139,18 +133,6 @@ components:
       bearerFormat: Borq token or session
       description: "Requires addon:delete. The installation administrator retains recovery access."
       x-borq-permission: "addon:delete"
-    ManagementRead:
-      type: http
-      scheme: bearer
-      bearerFormat: Borq token or session
-      description: "Requires management:read. The installation administrator retains recovery access."
-      x-borq-permission: "management:read"
-    ManagementConfigure:
-      type: http
-      scheme: bearer
-      bearerFormat: Borq token or session
-      description: "Requires management:configure. The installation administrator retains recovery access."
-      x-borq-permission: "management:configure"
     TokenCreate:
       type: http
       scheme: bearer
@@ -163,6 +145,24 @@ components:
       bearerFormat: Borq token or session
       description: "Requires user:manage. The installation administrator retains recovery access."
       x-borq-permission: "user:manage"
+    OrganizationCreate:
+      type: http
+      scheme: bearer
+      bearerFormat: Borq token or session
+      description: "Requires organization:create. The installation administrator retains recovery access."
+      x-borq-permission: "organization:create"
+    ManagementRead:
+      type: http
+      scheme: bearer
+      bearerFormat: Borq token or session
+      description: "Requires management:read. The installation administrator retains recovery access."
+      x-borq-permission: "management:read"
+    ManagementConfigure:
+      type: http
+      scheme: bearer
+      bearerFormat: Borq token or session
+      description: "Requires management:configure. The installation administrator retains recovery access."
+      x-borq-permission: "management:configure"
   parameters:
     PocketIdPath:
       in: path
@@ -296,11 +296,11 @@ components:
     Permission:
       type: string
       description: A named Borq permission. Organization grants cannot confer management permissions or organization creation.
-      enum: ["organization:read", "organization:create", "organization:configure", "cluster:read", "cluster:link", "cluster:configure", "cluster:credentials", "space:read", "space:configure", "app:read", "app:deploy", "app:delete", "secret:read", "secret:write", "database:read", "database:configure", "database:restore", "database:delete", "addon:read", "addon:configure", "addon:delete", "management:read", "management:configure", "token:create", "user:manage"]
+      enum: ["organization:read", "organization:configure", "cluster:read", "cluster:link", "cluster:configure", "cluster:credentials", "space:read", "space:configure", "app:read", "app:deploy", "app:delete", "secret:read", "secret:write", "database:read", "database:configure", "database:restore", "database:delete", "addon:read", "addon:configure", "addon:delete", "token:create", "user:manage"]
     GrantedPermission:
       type: string
       description: A current grant; '*' is retained only for legacy initial-administrator wildcard grants.
-      enum: ["*", "organization:read", "organization:create", "organization:configure", "cluster:read", "cluster:link", "cluster:configure", "cluster:credentials", "space:read", "space:configure", "app:read", "app:deploy", "app:delete", "secret:read", "secret:write", "database:read", "database:configure", "database:restore", "database:delete", "addon:read", "addon:configure", "addon:delete", "management:read", "management:configure", "token:create", "user:manage"]
+      enum: ["*", "organization:read", "organization:configure", "cluster:read", "cluster:link", "cluster:configure", "cluster:credentials", "space:read", "space:configure", "app:read", "app:deploy", "app:delete", "secret:read", "secret:write", "database:read", "database:configure", "database:restore", "database:delete", "addon:read", "addon:configure", "addon:delete", "token:create", "user:manage"]
     OrganizationMember:
       type: object
       additionalProperties: false

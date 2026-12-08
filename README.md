@@ -1211,13 +1211,19 @@ Borq blocks private network addresses and metadata redirects.
 
 Connect from a configured Borq public or private management address, or a
 loopback development address. Sign in with your organization account and approve
-the permissions you want to grant from the client's request. Your account needs
-`token:create` and each permission you approve. OAuth cannot grant installation administration or token
-creation. Issued credentials work only at `/api/mcp`, expire within one hour or
-the verified identity's expiry, and follow the existing membership and token
-revocation rules. A server restart requires clients to sign in again. Refresh
-tokens, dynamic client registration, and confidential CIMD clients are not
-supported. Manually configured API bearer tokens remain supported.
+the permissions you want to grant from the client's request. Roles, API tokens
+and OAuth clients share the organization permission catalog. You need
+`token:create` and each permission you approve. If you grant `token:create`,
+tokens the client creates are bound to the same resource and cannot outlive
+the credential that created them.
+
+MCP OAuth tokens work only at the issuing origin's `/api/mcp` endpoint and
+expire within one hour or when the verified identity expires, whichever comes
+first. Membership changes and revocation still apply. Issued tokens survive
+server restarts when Borq reopens its management database. Clients upgrading
+from process-local OAuth tokens must reconnect once. Borq supports manually
+configured API bearer tokens. OAuth refresh tokens, dynamic client registration,
+and confidential CIMD clients are unsupported.
 
 The conversion endpoints use the same app model:
 

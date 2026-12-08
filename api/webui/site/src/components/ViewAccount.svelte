@@ -33,19 +33,9 @@
   let name = "";
   let dismissed = false;
   let creationGeneration = 0;
-  $: available = permissionDetails
-    .filter(
-      (permission) =>
-        account?.permissions.includes("*") ||
-        account?.permissions.includes(permission.value),
-    )
+  $: defaults = permissionDetails
+    .filter((permission) => permission.default)
     .map((permission) => permission.value);
-  $: defaults = [
-    "organization:read",
-    "cluster:read",
-    "space:read",
-    "app:read",
-  ].filter((permission) => available.includes(permission));
 
   class AccountRequestError extends Error {
     readonly status: number;
@@ -289,7 +279,7 @@
             placeholder="e.g. Laptop CLI"
           /></label
         >
-        <RolePermissions {available} selected={defaults} friendly />
+        <RolePermissions available={account.permissions} selected={defaults} />
         <div class="form-actions">
           <button class="btn" type="submit" disabled={busy}
             >{busy ? "Working…" : "Create token"}</button
@@ -367,12 +357,9 @@
           onsubmit={savePermissions}
         >
           <RolePermissions
-            available={available.filter(
-              (value) =>
-                !token.permissionLimit || token.permissionLimit.includes(value),
-            )}
+            available={account.permissions}
+            requested={token.permissionLimit}
             selected={editing.permissions}
-            friendly
           />
           <p class="field-help">Clear all permissions to pause access.</p>
           {#if token.permissionLimit}

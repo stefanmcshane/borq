@@ -410,6 +410,8 @@ func respond[Model any](writer http.ResponseWriter, status int, result any, err 
 		switch {
 		case errors.Is(err, apps.ErrForbidden), errors.Is(err, apps.ErrUnauthenticated):
 			writeAuthorizationProblem(writer, err)
+		case errors.Is(err, apps.ErrOAuthTokenCapacity):
+			writeProblem(writer, http.StatusServiceUnavailable, apps.ErrOAuthTokenCapacity.Error())
 		case errors.Is(err, apps.ErrTelemetryUnavailable):
 			writer.Header().Set("Retry-After", "15")
 			writeProblem(writer, http.StatusServiceUnavailable, "Management telemetry is unavailable. Check Prometheus, Loki, and the target collector, then retry.")

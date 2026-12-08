@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 
 	"github.com/stefanmcshane/borq/api/appapi"
@@ -13,23 +12,6 @@ import (
 
 func organizationUiPermission(principal apps.Principal, permission apps.Permission) bool {
 	return slices.Contains(principal.Permissions, permission) || slices.Contains(principal.Permissions, apps.Permission("*"))
-}
-
-func (web handler) organizationMemberPermissions() []string {
-	var permissions []string
-	schema := web.inputSchemas["Permission"].Value
-	if schema == nil {
-		return permissions
-	}
-	for _, value := range schema.Enum {
-		permission, ok := value.(string)
-		if !ok || permission == "management:read" || permission == "management:configure" || permission == "organization:create" {
-			continue
-		}
-		permissions = append(permissions, permission)
-	}
-	sort.Strings(permissions)
-	return permissions
 }
 
 func (web handler) executeOrganizationMember(request *http.Request, result actionResult) (actionResult, error) {

@@ -11,14 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stefanmcshane/borq/api/webui"
 	"github.com/stefanmcshane/borq/business/server/apps"
 )
 
-const cliOAuthClient = "borq-cli"
-
 func oauthResourcePath(client string) string {
-	if client == cliOAuthClient {
+	if client == apps.CliOAuthClient {
 		return "/api/v1"
 	}
 	return "/api/mcp"
@@ -51,13 +48,13 @@ func (auth *authentication) oauthAuthorize(writer http.ResponseWriter, request *
 	}
 	scope := query.Get("scope")
 	if scope == "" {
-		scope = oauthDefaultScope
+		scope = auth.oauth.defaultScope
 	}
 	scopes := []apps.Permission{}
 	for _, value := range strings.Fields(scope) {
 		permission := apps.Permission(value)
-		if !oauthPermission(permission) || slices.Contains(scopes, permission) || len(scopes) >= 64 {
-			oauthProblem(writer, request, http.StatusBadRequest, "authorize", "invalid_scope", "Request named organization permissions without token creation or installation administration.")
+		if !permission.OrganizationScoped() || slices.Contains(scopes, permission) || len(scopes) >= 64 {
+			oauthProblem(writer, request, http.StatusBadRequest, "authorize", "invalid_scope", "Request named organization permissions.")
 			return
 		}
 		scopes = append(scopes, permission)
@@ -68,12 +65,12 @@ func (auth *authentication) oauthAuthorize(writer http.ResponseWriter, request *
 	}
 	redirect := query.Get("redirect_uri")
 	var client oauthClientMetadata
-	if clientID == cliOAuthClient {
+	if clientID == apps.CliOAuthClient {
 		if !cliLoopbackRedirect(redirect) {
 			oauthProblem(writer, request, http.StatusBadRequest, "authorize", "invalid_client", "The Borq CLI requires a loopback callback.")
 			return
 		}
-		client = oauthClientMetadata{ID: cliOAuthClient, Name: "Borq CLI", RedirectURIs: []string{redirect}}
+		client = oauthClientMetadata{ID: apps.CliOAuthClient, Name: "Borq CLI", RedirectURIs: []string{redirect}}
 	} else {
 		select {
 		case auth.oauth.fetches <- struct{}{}:
@@ -192,7 +189,7 @@ func (auth *authentication) oauthConsent(writer http.ResponseWriter, request *ht
 
 func (auth *authentication) renderConsent(writer http.ResponseWriter, pending oauthAuthorization, principal apps.Principal, csrf string, status int, message string) {
 	client, _ := url.Parse(pending.client.ID)
-	if pending.client.ID == cliOAuthClient {
+	if pending.client.ID == apps.CliOAuthClient {
 		client, _ = url.Parse(pending.redirect)
 	}
 	writer.Header().Set("Cache-Control", "no-store")
@@ -201,14 +198,28 @@ func (auth *authentication) renderConsent(writer http.ResponseWriter, pending oa
 	// form-action also constrains redirects; approval returns to the verified client's origin.
 	writer.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 	writer.WriteHeader(status)
-	scopes := make([]webui.PermissionDetail, 0, len(principal.Permissions))
-	for _, scope := range principal.Permissions {
-		scopes = append(scopes, auth.oauth.details[string(scope)])
+	type consentScope struct {
+		apps.PermissionDetail
+		Unavailable string
+	}
+	var scopes, unavailable []consentScope
+	for _, detail := range apps.OrganizationPermissionCatalog() {
+		scope := consentScope{PermissionDetail: detail}
+		switch {
+		case !slices.Contains(pending.scopes, detail.Value):
+			scope.Unavailable = "The client did not request this permission."
+		case !slices.Contains(principal.Permissions, detail.Value):
+			scope.Unavailable = "Your account does not hold this permission."
+		default:
+			scopes = append(scopes, scope)
+			continue
+		}
+		unavailable = append(unavailable, scope)
 	}
 	_ = auth.page.ExecuteTemplate(writer, "consent", struct {
 		Client, Host, Redirect, Organization, Csrf, Message string
-		Scopes                                              []webui.PermissionDetail
-	}{pending.client.Name, client.Host, pending.redirect, principal.Login.Organization, csrf, message, scopes})
+		Scopes, Unavailable                                 []consentScope
+	}{pending.client.Name, client.Host, pending.redirect, principal.Login.Organization, csrf, message, scopes, unavailable})
 }
 
 func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *http.Request) {

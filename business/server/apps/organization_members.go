@@ -126,8 +126,7 @@ func (manager Manager) validateMemberGrants(ctx context.Context, organization st
 		if permission != "*" && !ValidPermission(permission) {
 			return ErrInvalid
 		}
-		switch permission {
-		case PermissionManagementRead, PermissionManagementConfigure, PermissionOrganizationCreate:
+		if permission.installationOnly() {
 			return accessDenied("organization roles cannot delegate the installation permission " + permission)
 		}
 		if permission == "*" {

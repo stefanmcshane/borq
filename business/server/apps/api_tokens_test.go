@@ -3,6 +3,7 @@ package apps
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,4 +114,80 @@ func TestAccountApiTokens(t *testing.T) {
 	}
 	_, err = manager.ListApiTokens(t.Context())
 	assert.True(errors.Is(err, ErrUnauthenticated))
+}
+
+func TestOAuthTokenDelegation(t *testing.T) {
+	assert := is.New(t)
+	manager, _, generation, identity := organizationLoginFixture(t)
+	defer manager.Close()
+	login, err := manager.AuthorizeOrganizationLogin(t.Context(), "team", generation, identity)
+	assert.NoErr(err)
+	owner := WithPrincipal(t.Context(), Principal{Login: login, Permissions: []Permission{"*"}})
+	const resource = "https://borq.example/api/mcp"
+	parent, err := manager.CreateApiToken(owner, CreateApiTokenInput{
+		OAuthResource: resource, OAuthClientID: "https://client.example/id", ExpiresInSeconds: 900,
+		Permissions: []Permission{PermissionTokenCreate, PermissionAppRead}, PermissionLimit: []Permission{PermissionTokenCreate, PermissionAppRead},
+	})
+	assert.NoErr(err)
+	caller, err := manager.AuthenticateOAuthToken(t.Context(), parent.Token, resource)
+	assert.NoErr(err)
+	child, err := manager.CreateApiToken(WithPrincipal(t.Context(), caller), CreateApiTokenInput{Permissions: []Permission{PermissionAppRead}, ExpiresInSeconds: 3600})
+	assert.NoErr(err)
+	assert.True(!child.ExpiresAt.After(parent.ExpiresAt))
+	_, err = manager.AuthenticateApiToken(t.Context(), child.Token)
+	assert.True(errors.Is(err, ErrUnauthenticated))
+	_, err = manager.AuthenticateOAuthToken(t.Context(), child.Token, resource+"/elsewhere")
+	assert.True(errors.Is(err, ErrUnauthenticated))
+	granted, err := manager.AuthenticateOAuthToken(t.Context(), child.Token, resource)
+	assert.NoErr(err)
+	assert.Equal(granted.Permissions, []Permission{PermissionAppRead})
+	tokens, err := manager.ListApiTokens(owner)
+	assert.NoErr(err)
+	assert.Equal(len(tokens), 2)
+	for _, token := range tokens {
+		assert.Equal(token.OAuthClientID, "https://client.example/id")
+		if token.ID == granted.tokenKey {
+			assert.Equal(token.PermissionLimit, []Permission{PermissionAppRead})
+		}
+	}
+	stored, record, err := loadDocument[apiTokenRecord](t.Context(), manager.database, "api-token", granted.tokenKey)
+	assert.NoErr(err)
+	stored.ExpiresAt = time.Now().Add(-time.Minute)
+	expired, err := documentWrite("api-token", record.Key, stored, record.Revision)
+	assert.NoErr(err)
+	assert.NoErr(manager.database.Commit(t.Context(), []sqlite.Write{expired}))
+	_, err = manager.AuthenticateOAuthToken(t.Context(), child.Token, resource)
+	assert.True(errors.Is(err, ErrUnauthenticated))
+}
+
+// TestOAuthTokenCapacity fills the durable limit and releases one slot by expiry.
+func TestOAuthTokenCapacity(t *testing.T) {
+	assert := is.New(t)
+	manager, _, generation, identity := organizationLoginFixture(t)
+	defer manager.Close()
+	login, err := manager.AuthorizeOrganizationLogin(t.Context(), "team", generation, identity)
+	assert.NoErr(err)
+	owner := WithPrincipal(t.Context(), Principal{Login: login, Permissions: []Permission{"*"}})
+	const resource = "https://borq.example/api/mcp"
+	input := CreateApiTokenInput{OAuthResource: resource, OAuthClientID: "client", Permissions: []Permission{PermissionAppRead}, ExpiresInSeconds: 60}
+	stored := apiTokenRecord{OAuthResource: resource, Login: login, ExpiresAt: login.ExpiresAt}
+	var writes []sqlite.Write
+	for i := range 1024 {
+		write, err := documentWrite("api-token", strconv.Itoa(i), stored, 0)
+		assert.NoErr(err)
+		writes = append(writes, write)
+	}
+	assert.NoErr(manager.database.Commit(t.Context(), writes))
+	_, err = manager.CreateApiToken(owner, input)
+	assert.True(errors.Is(err, ErrOAuthTokenCapacity))
+	stored.ExpiresAt = time.Now().Add(-time.Minute)
+	expired, err := documentWrite("api-token", "0", stored, 1)
+	assert.NoErr(err)
+	assert.NoErr(manager.database.Commit(t.Context(), []sqlite.Write{expired}))
+	_, err = manager.CreateApiToken(owner, input)
+	assert.NoErr(err)
+	_, err = manager.database.Get(t.Context(), "api-token", "0")
+	assert.True(errors.Is(err, sqlite.ErrNotFound))
+	_, err = manager.CreateApiToken(owner, input)
+	assert.True(errors.Is(err, ErrOAuthTokenCapacity))
 }

@@ -23,8 +23,8 @@ type pageData struct {
 	Members []appapi.OrganizationMember
 	// Roles contains reusable organization permission sets.
 	Roles []appapi.OrganizationRole
-	// MemberPermissions supplies organization-scoped choices from the API permission schema.
-	MemberPermissions []string
+	// MemberPermissions limits role assignments to grants held by the editor.
+	MemberPermissions []apps.Permission
 	// Oidc contains safe provider setup metadata for the selected organization.
 	Oidc     appapi.OrganizationOidc
 	PocketId appapi.OrganizationPocketID
@@ -271,7 +271,10 @@ func (web handler) loadPage(request *http.Request, selection url.Values) (pageDa
 		if err == nil {
 			page.Roles, err = requestApi[[]appapi.OrganizationRole](request.Context(), web.api, http.MethodGet, base+"/roles", nil)
 		}
-		page.MemberPermissions = web.organizationMemberPermissions()
+		page.MemberPermissions = principal.Permissions
+		if principal.Admin {
+			page.MemberPermissions = []apps.Permission{"*"}
+		}
 		page.Location = pageUrl(view, page.Organization, "")
 		return page, err
 	}

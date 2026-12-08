@@ -1,6 +1,6 @@
-import permissionDetails from "./permission-details.json";
+import catalog from "../../../../../business/server/apps/permissions.json";
 
-export { permissionDetails };
+export const permissionDetails = catalog.organization;
 
 export function describePermission(value: string) {
   return (

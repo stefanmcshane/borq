@@ -284,7 +284,8 @@ func TestOrganizationLoginAcrossUiApiAndMcp(t *testing.T) {
 	assert.Equal(response.Code, http.StatusForbidden)
 	assert.Equal(response.Header().Get("Location"), "")
 	response = authenticationCall(server.http.Handler, http.MethodPost, base+"/api/auth/tokens", `{"permissions":["management:configure"],"expiresInSeconds":60}`, "", sessionCookie)
-	assert.Equal(response.Code, http.StatusForbidden)
+	assert.Equal(response.Code, http.StatusBadRequest)
+	assert.True(strings.Contains(response.Body.String(), "request body does not match the OpenAPI schema"))
 	for _, path := range []string{"/pocketid", "/oidc", "/permissions"} {
 		response = authenticationCall(server.http.Handler, http.MethodGet, base+"/api/v1/organizations/team"+path, "", token.Token)
 		assert.Equal(response.Code, http.StatusOK)

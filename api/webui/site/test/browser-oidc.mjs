@@ -150,7 +150,26 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
       name: "Edit permissions for Borq CLI",
       exact: true,
     });
-    assert.equal(await oauthEditor.getByRole("checkbox").count(), 2);
+    const creator = loginPage.getByRole("region", {
+      name: "Create API token",
+      exact: true,
+    });
+    assert.deepEqual(
+      await oauthEditor
+        .locator('input[name="permissions"]')
+        .evaluateAll((items) => items.map((item) => item.value)),
+      await creator
+        .locator('input[name="permissions"]')
+        .evaluateAll((items) => items.map((item) => item.value)),
+    );
+    assert.equal(
+      await oauthEditor.locator('input[name="permissions"]:enabled').count(),
+      2,
+    );
+    assert.equal(
+      await oauthEditor.locator('input[value="app:deploy"]').isDisabled(),
+      true,
+    );
     assert.equal(
       await oauthEditor
         .getByLabel("View applications", { exact: true })

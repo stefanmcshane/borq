@@ -44,7 +44,7 @@ type organizationRoleRecord struct {
 func migrationOrganizationRole(organizationID string, permissions []Permission) (OrganizationRole, sqlite.Write, error) {
 	permissions = slices.DeleteFunc(slices.Clone(permissions), func(permission Permission) bool {
 		// Installation grants never conferred organization access, including in legacy records.
-		return permission == PermissionManagementRead || permission == PermissionManagementConfigure || permission == PermissionOrganizationCreate
+		return permission.installationOnly()
 	})
 	if permissions == nil {
 		permissions = []Permission{}

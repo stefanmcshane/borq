@@ -47,7 +47,7 @@ type authentication struct {
 	mutex     sync.Mutex
 	sessions  map[[32]byte]browserSession
 	page      *template.Template
-	// OAuth handlers share pending grants, access tokens and their mutex.
+	// OAuth handlers share pending authorizations and single-use exchange codes.
 	oauth *oauthState
 	// Workload exchanges share a verifier cache and short-lived access grants.
 	workloads *workloadAuth
@@ -73,10 +73,7 @@ func newAuthentication(manager apps.Manager, input NewInput) (*authentication, e
 	if err != nil {
 		return nil, err
 	}
-	oauth, err := newOAuthState()
-	if err != nil {
-		return nil, err
-	}
+	oauth := newOAuthState()
 	workloads, err := newWorkloadAuth(input.WorkloadTrustFile)
 	if err != nil {
 		return nil, err
@@ -113,7 +110,6 @@ func (auth *authentication) close() {
 	auth.oauth.mutex.Lock()
 	clear(auth.oauth.pending)
 	clear(auth.oauth.codes)
-	clear(auth.oauth.tokens)
 	auth.oauth.mutex.Unlock()
 	auth.mutex.Lock()
 	clear(auth.sessions)
@@ -203,7 +199,7 @@ func (auth *authentication) protect(next http.Handler) http.Handler {
 		challenge := "Bearer"
 		if path == "/api/mcp" {
 			if origin, err := auth.oauthOrigin(request.Context(), request); err == nil {
-				challenge += ` resource_metadata="` + origin + `/.well-known/oauth-protected-resource/api/mcp", scope="` + oauthDefaultScope + `"`
+				challenge += ` resource_metadata="` + origin + `/.well-known/oauth-protected-resource/api/mcp"`
 			}
 		}
 		slog.WarnContext(request.Context(), "authentication_rejected",

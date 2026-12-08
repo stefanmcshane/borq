@@ -1,7 +1,6 @@
 <script lang="ts">
   import { permissionDetails } from "../lib/permissions";
   import UiIcon from "./UiIcon.svelte";
-  export let available: string[];
   let dialog: HTMLDialogElement;
 </script>
 
@@ -37,7 +36,7 @@
     >
   </header>
   <dl class="permission-definitions">
-    {#each permissionDetails.filter( (permission) => available.includes(permission.value) ) as permission}
+    {#each permissionDetails as permission}
       <div>
         <dt>{permission.label} <code>{permission.value}</code></dt>
         <dd>{permission.description}</dd>
