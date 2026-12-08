@@ -28,6 +28,7 @@ type Principal struct {
 	tokenKey      string
 	oauthResource string
 	oauthClientID string
+	accessDigest  string
 }
 
 // WorkloadGrant identifies a machine and the one space it may deploy to.
@@ -95,7 +96,7 @@ func (manager Manager) Authorize(ctx context.Context, permission Permission, org
 	}
 	if principal.tokenKey != "" {
 		token, _, err := loadDocument[apiTokenRecord](ctx, manager.database, "api-token", principal.tokenKey)
-		if err != nil || !time.Now().Before(token.ExpiresAt) {
+		if err != nil || !time.Now().Before(token.ExpiresAt) || principal.accessDigest != token.accessDigest() {
 			return accessDenied(fmt.Sprintf("use an active credential with %s", permission))
 		}
 		principal.Permissions = token.Permissions
@@ -133,6 +134,7 @@ var (
 )
 
 type apiTokenRecord struct {
+	Renewal         *oauthRenewal     `json:"renewal,omitempty"`
 	OAuthResource   string            `json:"oauthResource,omitempty"`
 	OAuthClientID   string            `json:"oauthClientId,omitempty"`
 	PermissionLimit []Permission      `json:"permissionLimit,omitempty"`
@@ -144,6 +146,11 @@ type apiTokenRecord struct {
 }
 
 type CreateApiTokenInput struct {
+	// ProviderRefresh and ProviderNonce bind offline access to the verified OIDC sign-in.
+	ProviderRefresh string `json:"-"`
+	ProviderNonce   string `json:"-"`
+	// OfflineScope records an explicit offline_access request for token responses.
+	OfflineScope bool `json:"-"`
 	// OAuthResource binds the bearer to the verified public origin and resource path.
 	OAuthResource string `json:"-"`
 	// OAuthClientID identifies the verified client to the owner when editing its access.
@@ -157,8 +164,10 @@ type CreateApiTokenInput struct {
 }
 
 type ApiToken struct {
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expiresAt"`
+	// RefreshToken is returned only by the OAuth token endpoint.
+	RefreshToken string    `json:"-"`
+	Token        string    `json:"token"`
+	ExpiresAt    time.Time `json:"expiresAt"`
 }
 
 func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenInput) (ApiToken, error) {
@@ -215,14 +224,29 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 		OAuthResource: input.OAuthResource, OAuthClientID: input.OAuthClientID, PermissionLimit: slices.Clone(input.PermissionLimit),
 		Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires,
 	}
-	write, err := documentWrite("api-token", hex.EncodeToString(digest[:]), stored, 0)
+	result := ApiToken{Token: value, ExpiresAt: expires}
+	key := hex.EncodeToString(digest[:])
+	if input.ProviderRefresh != "" {
+		if principal.tokenKey != "" || input.OAuthResource == "" || input.OAuthClientID == "" || input.OAuthClientID == CliOAuthClient || input.ProviderNonce == "" {
+			return ApiToken{}, ErrInvalid
+		}
+		family := "borq_refresh_" + rand.Text() + rand.Text()
+		key = tokenDigest(family)
+		stored.Renewal = &oauthRenewal{Nonce: input.ProviderNonce, OfflineScope: input.OfflineScope}
+		var err error
+		result, err = stored.rotateOAuthTokens(family, input.ProviderRefresh, expires)
+		if err != nil {
+			return ApiToken{}, err
+		}
+	}
+	write, err := documentWrite("api-token", key, stored, 0)
 	if err != nil {
 		return ApiToken{}, err
 	}
 	if err := manager.database.Commit(ctx, append(writes, write)); err != nil {
 		return ApiToken{}, err
 	}
-	return ApiToken{Token: value, ExpiresAt: expires}, nil
+	return result, nil
 }
 
 func (manager Manager) AuthenticateApiToken(ctx context.Context, token string) (Principal, error) {
@@ -244,9 +268,16 @@ func (manager Manager) authenticateToken(ctx context.Context, token, resource st
 	if len(token) > 128 {
 		return Principal{}, ErrUnauthenticated
 	}
-	digest := sha256.Sum256([]byte(token))
-	stored, _, err := loadDocument[apiTokenRecord](ctx, manager.database, "api-token", hex.EncodeToString(digest[:]))
-	if err != nil || stored.OAuthResource != resource || !time.Now().Before(stored.ExpiresAt) || manager.ValidateOrganizationLogin(ctx, stored.Login) != nil {
+	digest := tokenDigest(token)
+	key := digest
+	if id, _, ok := strings.Cut(strings.TrimPrefix(token, "borq_mcp_"), "."); ok && strings.HasPrefix(token, "borq_mcp_") {
+		if len(id) != 64 {
+			return Principal{}, ErrUnauthenticated
+		}
+		key = id
+	}
+	stored, _, err := loadDocument[apiTokenRecord](ctx, manager.database, "api-token", key)
+	if err != nil || (key != digest && stored.Renewal == nil) || (stored.Renewal != nil && stored.accessDigest() != digest) || stored.OAuthResource != resource || !time.Now().Before(stored.ExpiresAt) || manager.ValidateOrganizationLogin(ctx, stored.Login) != nil {
 		return Principal{}, ErrUnauthenticated
 	}
 	for _, permission := range stored.Permissions {
@@ -259,7 +290,7 @@ func (manager Manager) authenticateToken(ctx context.Context, token, resource st
 		stored.Login.ExpiresAt = stored.ExpiresAt
 	}
 	return Principal{
-		Login: stored.Login, Permissions: slices.Clone(stored.Permissions), tokenKey: hex.EncodeToString(digest[:]),
+		Login: stored.Login, Permissions: slices.Clone(stored.Permissions), tokenKey: key, accessDigest: stored.accessDigest(),
 		oauthResource: stored.OAuthResource, oauthClientID: stored.OAuthClientID,
 	}, nil
 }

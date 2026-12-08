@@ -50,8 +50,13 @@ func (auth *authentication) oauthAuthorize(writer http.ResponseWriter, request *
 	if scope == "" {
 		scope = auth.oauth.defaultScope
 	}
+	offlineScope := false
 	scopes := []apps.Permission{}
 	for _, value := range strings.Fields(scope) {
+		if value == "offline_access" && clientID != apps.CliOAuthClient && !offlineScope {
+			offlineScope = true
+			continue
+		}
 		permission := apps.Permission(value)
 		if !permission.OrganizationScoped() || slices.Contains(scopes, permission) || len(scopes) >= 64 {
 			oauthProblem(writer, request, http.StatusBadRequest, "authorize", "invalid_scope", "Request named organization permissions.")
@@ -85,6 +90,11 @@ func (auth *authentication) oauthAuthorize(writer http.ResponseWriter, request *
 			return
 		}
 	}
+	renewable := slices.Contains(client.GrantTypes, "refresh_token") || (offlineScope && len(client.GrantTypes) == 0)
+	if offlineScope && !renewable {
+		oauthProblem(writer, request, http.StatusBadRequest, "authorize", "invalid_scope", "This client does not support refresh tokens.")
+		return
+	}
 	if !slices.Contains(client.RedirectURIs, redirect) {
 		oauthProblem(writer, request, http.StatusBadRequest, "authorize", "invalid_client", "The redirect URI does not exactly match the client's metadata.")
 		return
@@ -112,7 +122,7 @@ func (auth *authentication) oauthAuthorize(writer http.ResponseWriter, request *
 		}
 		delete(auth.oauth.pending, oldest)
 	}
-	auth.oauth.pending[sha256.Sum256([]byte(value))] = oauthAuthorization{client: client, redirect: redirect, resource: resource,
+	auth.oauth.pending[sha256.Sum256([]byte(value))] = oauthAuthorization{renewable: renewable, offlineScope: offlineScope, client: client, redirect: redirect, resource: resource,
 		state: query.Get("state"), challenge: query.Get("code_challenge"), scopes: scopes, expires: time.Now().Add(10 * time.Minute)}
 	auth.oauth.mutex.Unlock()
 	writeOAuthCookie(writer, request, value, 600)
@@ -166,7 +176,8 @@ func (auth *authentication) oauthConsent(writer http.ResponseWriter, request *ht
 		oauthProblem(writer, request, http.StatusBadRequest, "consent", "invalid_request", "Authorization expired. Start sign-in again.")
 		return
 	}
-	if _, ok := auth.session(request); !ok {
+	session, signedIn := auth.session(request)
+	if !signedIn || (pending.renewable && !session.admin && session.oauthAttempt != value) {
 		http.Redirect(writer, request, "/login", http.StatusSeeOther)
 		return
 	}
@@ -218,8 +229,9 @@ func (auth *authentication) renderConsent(writer http.ResponseWriter, pending oa
 	}
 	_ = auth.page.ExecuteTemplate(writer, "consent", struct {
 		Client, Host, Redirect, Organization, Csrf, Message string
+		Renewable                                           bool
 		Scopes, Unavailable                                 []consentScope
-	}{pending.client.Name, client.Host, pending.redirect, principal.Login.Organization, csrf, message, scopes, unavailable})
+	}{pending.client.Name, client.Host, pending.redirect, principal.Login.Organization, csrf, message, pending.renewable, scopes, unavailable})
 }
 
 func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *http.Request) {
@@ -260,6 +272,15 @@ func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *ht
 		}
 		principal.Permissions = approved
 	}
+	var providerRefresh, providerNonce string
+	if pending.renewable {
+		session, ok := auth.session(request)
+		if !ok || session.oauthAttempt != value {
+			oauthProblem(writer, request, http.StatusForbidden, "consent", "access_denied", "Sign in again to approve this connection.")
+			return
+		}
+		providerRefresh, providerNonce = session.providerRefresh, session.providerNonce
+	}
 	code := oidcRandom()
 	auth.oauth.mutex.Lock()
 	auth.oauth.expire()
@@ -270,7 +291,7 @@ func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *ht
 	}
 	delete(auth.oauth.pending, sha256.Sum256([]byte(value)))
 	if allowed {
-		auth.oauth.codes[sha256.Sum256([]byte(code))] = oauthCode{authorization: pending, principal: principal, expires: time.Now().Add(time.Minute)}
+		auth.oauth.codes[sha256.Sum256([]byte(code))] = oauthCode{providerRefresh: providerRefresh, providerNonce: providerNonce, authorization: pending, principal: principal, expires: time.Now().Add(time.Minute)}
 	}
 	auth.oauth.mutex.Unlock()
 	writeOAuthCookie(writer, request, "", -1)

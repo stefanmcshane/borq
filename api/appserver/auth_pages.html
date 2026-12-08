@@ -83,6 +83,7 @@
         </details>
       {{end}}
     </fieldset>
+    {{if .Renewable}}<p class="field-help">If your identity provider allows offline access, this client can renew the permissions you approve after you sign out. You can revoke the connection in your account.</p>{{end}}
     <p class="field-help">After approval, Borq returns you to <code>{{.Redirect}}</code>.</p>
     <div class="form-actions">
       <button class="btn" name="decision" value="allow" type="submit">Allow access</button>

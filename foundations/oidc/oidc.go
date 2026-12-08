@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,7 @@ type Client struct {
 	configuration oauth2.Config
 	// The provider library shares its signing-key cache through a pointer.
 	verifier               *provider.IDTokenVerifier
+	supportsOffline        bool
 	issuer                 string
 	responseIssuerRequired bool
 	logoutEndpoint         url.URL
@@ -57,6 +59,8 @@ type Authentication struct {
 	Identity Identity
 	// LogoutURL contains the verified ID token hint and must stay in private session memory.
 	LogoutURL string `json:"-"`
+	// RefreshToken is private to the server and is retained only for approved offline connections.
+	RefreshToken string `json:"-"`
 }
 
 // ValidateURL requires TLS except for localhost and literal loopback addresses used in local development.
@@ -104,10 +108,11 @@ func New(ctx context.Context, config Config) (Client, error) {
 		return Client{}, errors.New("OIDC discovery failed; check the issuer URL and its TLS certificate")
 	}
 	var metadata struct {
-		Issuer                  string `json:"issuer"`
-		Keys                    string `json:"jwks_uri"`
-		ResponseIssuerSupported bool   `json:"authorization_response_iss_parameter_supported"`
-		EndSession              string `json:"end_session_endpoint"`
+		Scopes                  []string `json:"scopes_supported"`
+		Issuer                  string   `json:"issuer"`
+		Keys                    string   `json:"jwks_uri"`
+		ResponseIssuerSupported bool     `json:"authorization_response_iss_parameter_supported"`
+		EndSession              string   `json:"end_session_endpoint"`
 	}
 	if err := discovered.Claims(&metadata); err != nil || metadata.Issuer != config.Issuer {
 		return Client{}, errors.New("OIDC discovery did not return the configured issuer")
@@ -140,8 +145,9 @@ func New(ctx context.Context, config Config) (Client, error) {
 		}
 	}
 	return Client{
-		configuration: oauth2.Config{ClientID: config.ClientID, ClientSecret: config.ClientSecret, Endpoint: endpoint, RedirectURL: config.RedirectURL, Scopes: []string{provider.ScopeOpenID, "profile", "email"}},
-		verifier:      discovered.Verifier(&provider.Config{ClientID: config.ClientID}), issuer: config.Issuer,
+		configuration:   oauth2.Config{ClientID: config.ClientID, ClientSecret: config.ClientSecret, Endpoint: endpoint, RedirectURL: config.RedirectURL, Scopes: []string{provider.ScopeOpenID, "profile", "email"}},
+		supportsOffline: metadata.Scopes == nil || slices.Contains(metadata.Scopes, "offline_access"),
+		verifier:        discovered.Verifier(&provider.Config{ClientID: config.ClientID}), issuer: config.Issuer,
 		responseIssuerRequired: metadata.ResponseIssuerSupported,
 		logoutEndpoint:         logoutEndpoint,
 		logoutReturnURL:        callback.ResolveReference(&url.URL{Path: "/login"}).String(),
@@ -162,6 +168,14 @@ func (client Client) AuthorizationURL(state, nonce, verifier string) string {
 	return client.configuration.AuthCodeURL(state, provider.Nonce(nonce), oauth2.S256ChallengeOption(verifier))
 }
 
+// OfflineAuthorizationURL asks the provider for renewable access for one MCP connection.
+func (client Client) OfflineAuthorizationURL(state, nonce, verifier string) string {
+	if !client.supportsOffline {
+		return client.AuthorizationURL(state, nonce, verifier)
+	}
+	return client.configuration.AuthCodeURL(state, provider.Nonce(nonce), oauth2.S256ChallengeOption(verifier), oauth2.SetAuthURLParam("scope", strings.Join(client.configuration.Scopes, " ")+" offline_access"), oauth2.SetAuthURLParam("prompt", "consent"), oauth2.AccessTypeOffline)
+}
+
 // Exchange validates the signed identity, audience, expiry and nonce after a PKCE code exchange.
 // Provider responses are deliberately excluded from errors because they can contain tokens.
 func (client Client) Exchange(ctx context.Context, code, nonce, verifier string) (Authentication, error) {
@@ -173,6 +187,31 @@ func (client Client) Exchange(ctx context.Context, code, nonce, verifier string)
 	if err != nil {
 		return Authentication{}, errors.New("OIDC code exchange failed")
 	}
+	return client.verifyToken(ctx, token, nonce, false)
+}
+
+// Refresh requires a newly verified ID token for the original subject before Borq renews access.
+func (client Client) Refresh(ctx context.Context, refreshToken, nonce, subject string) (Authentication, error) {
+	ctx = clientContext(ctx)
+	token, err := client.configuration.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken}).Token()
+	if err != nil {
+		var response *oauth2.RetrieveError
+		if errors.As(err, &response) && response.ErrorCode == "invalid_grant" {
+			return Authentication{}, ErrRefreshDenied
+		}
+		return Authentication{}, errors.New("OIDC refresh unavailable")
+	}
+	result, err := client.verifyToken(ctx, token, nonce, true)
+	if err != nil || result.Identity.Subject != subject {
+		return Authentication{}, ErrRefreshDenied
+	}
+	return result, nil
+}
+
+// ErrRefreshDenied indicates that the provider no longer authorizes this identity.
+var ErrRefreshDenied = errors.New("OIDC refresh denied")
+
+func (client Client) verifyToken(ctx context.Context, token *oauth2.Token, nonce string, refresh bool) (Authentication, error) {
 	raw, ok := token.Extra("id_token").(string)
 	if !ok || raw == "" {
 		return Authentication{}, errors.New("OIDC provider did not return an ID token")
@@ -181,7 +220,7 @@ func (client Client) Exchange(ctx context.Context, code, nonce, verifier string)
 	if err != nil {
 		return Authentication{}, errors.New("OIDC identity validation failed")
 	}
-	if verified.Subject == "" || subtle.ConstantTimeCompare([]byte(verified.Nonce), []byte(nonce)) != 1 {
+	if verified.Subject == "" || ((!refresh || verified.Nonce != "") && subtle.ConstantTimeCompare([]byte(verified.Nonce), []byte(nonce)) != 1) {
 		return Authentication{}, errors.New("OIDC identity does not match this sign-in attempt")
 	}
 	var claims struct {
@@ -206,7 +245,7 @@ func (client Client) Exchange(ctx context.Context, code, nonce, verifier string)
 		emailVerified = microsoftVerifiedEmailDomain(client.issuer, claims.Email, claims.EmailDomainVerified, claims.TenantID)
 	}
 	identity := Identity{Issuer: client.issuer, Subject: verified.Subject, Name: claims.Name, Email: claims.Email, EmailVerified: emailVerified, ExpiresAt: verified.Expiry}
-	authentication := Authentication{Identity: identity}
+	authentication := Authentication{Identity: identity, RefreshToken: token.RefreshToken}
 	if client.logoutEndpoint.Host != "" {
 		endpoint := client.logoutEndpoint
 		query := endpoint.Query()

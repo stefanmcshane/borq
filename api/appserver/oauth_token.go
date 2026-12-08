@@ -16,12 +16,21 @@ import (
 
 func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http.Request) {
 	request.Body = http.MaxBytesReader(writer, request.Body, 8192)
-	if request.ParseForm() != nil || !oauthSingleValues(request.PostForm) || request.PostForm.Get("grant_type") != "authorization_code" ||
-		len(request.Header.Values("Authorization")) != 0 || request.PostForm.Has("client_secret") {
+	if request.ParseForm() != nil || !oauthSingleValues(request.PostForm) ||
+		len(request.Header.Values("Authorization")) != 0 || request.PostForm.Has("client_secret") || request.PostForm.Has("client_assertion") || request.PostForm.Has("client_assertion_type") {
 		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_request", "Use authorization code flow with a public client and PKCE.")
 		return
 	}
 	values := request.PostForm
+	switch values.Get("grant_type") {
+	case "refresh_token":
+		auth.oauthRefresh(writer, request)
+		return
+	case "authorization_code":
+	default:
+		oauthProblem(writer, request, http.StatusBadRequest, "token", "unsupported_grant_type", "Use authorization_code or refresh_token.")
+		return
+	}
 	digest := sha256.Sum256([]byte(values.Get("code")))
 	auth.oauth.mutex.Lock()
 	code, ok := auth.oauth.codes[digest]
@@ -55,6 +64,7 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 	}
 	clientName := []rune(strings.TrimSpace(code.authorization.client.Name))
 	token, err := auth.manager.CreateApiToken(ctx, apps.CreateApiTokenInput{
+		ProviderRefresh: code.providerRefresh, ProviderNonce: code.providerNonce, OfflineScope: code.authorization.offlineScope,
 		Name: string(clientName[:min(len(clientName), 100)]), Permissions: code.principal.Permissions,
 		OAuthResource: code.authorization.resource, OAuthClientID: code.authorization.client.ID, PermissionLimit: code.authorization.scopes, ExpiresInSeconds: 3600,
 	})
@@ -66,21 +76,52 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization access changed. Start sign-in again.")
 		return
 	}
-	scopeNames := make([]string, len(code.principal.Permissions))
-	for index, permission := range code.principal.Permissions {
-		scopeNames[index] = string(permission)
-	}
 	event := "mcp_oauth_token_issued"
 	if code.authorization.client.ID == apps.CliOAuthClient {
 		event = "cli_oauth_token_issued"
 	}
 	slog.InfoContext(request.Context(), event, "method", request.Method, "path", request.URL.Path, "status", http.StatusOK)
+	writeOAuthToken(writer, token, code.principal.Permissions, code.authorization.offlineScope && token.RefreshToken != "")
+}
+
+func (auth *authentication) oauthRefresh(writer http.ResponseWriter, request *http.Request) {
+	values := request.PostForm
+	origin, err := auth.oauthOrigin(request.Context(), request)
+	resource := origin + "/api/mcp"
+	if err != nil || (values.Has("resource") && values.Get("resource") != resource) {
+		oauthProblem(writer, request, http.StatusBadRequest, "refresh", "invalid_grant", "Refresh token does not match this resource.")
+		return
+	}
+	grant, err := auth.manager.RefreshMcpToken(request.Context(), values.Get("refresh_token"), values.Get("client_id"), resource, values.Get("scope"))
+	switch {
+	case errors.Is(err, apps.ErrUnauthenticated):
+		oauthProblem(writer, request, http.StatusBadRequest, "refresh", "invalid_grant", "The connection has expired or been revoked. Sign in again.")
+		return
+	case errors.Is(err, apps.ErrRefreshScope):
+		oauthProblem(writer, request, http.StatusBadRequest, "refresh", "invalid_scope", "Omit scope or request the current approved scopes.")
+		return
+	case err != nil:
+		oauthProblem(writer, request, http.StatusServiceUnavailable, "refresh", "temporarily_unavailable", "Could not renew access. Retry shortly.")
+		return
+	}
+	writeOAuthToken(writer, grant.ApiToken, grant.Permissions, grant.OfflineScope)
+}
+
+func writeOAuthToken(writer http.ResponseWriter, token apps.ApiToken, permissions []apps.Permission, offline bool) {
+	scopeNames := make([]string, 0, len(permissions)+1)
+	for _, permission := range permissions {
+		scopeNames = append(scopeNames, string(permission))
+	}
+	if offline {
+		scopeNames = append(scopeNames, "offline_access")
+	}
 	oauthJSON(writer, struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		ExpiresIn   int    `json:"expires_in"`
-		Scope       string `json:"scope"`
-	}{token.Token, "Bearer", int(time.Until(token.ExpiresAt).Seconds()), strings.Join(scopeNames, " ")})
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token,omitempty"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    int    `json:"expires_in"`
+		Scope        string `json:"scope"`
+	}{token.Token, token.RefreshToken, "Bearer", int(time.Until(token.ExpiresAt).Seconds()), strings.Join(scopeNames, " ")})
 }
 
 func (auth *authentication) oauthAuthenticate(request *http.Request, token string) (apps.Principal, bool) {

@@ -44,7 +44,7 @@ loki:
           prefix: index_
           period: 24h
   limits_config:
-    retention_period: {{ if eq .Profile "dev" }}96h{{ else }}168h{{ end }}
+    retention_period: {{ if eq .Profile "dev" }}96h{{ else }}720h{{ end }}
   compactor:
     retention_enabled: true
     delete_request_store: {{ if or .S3.Bucket (eq .Profile "dev") }}s3{{ else }}filesystem{{ end }}
@@ -63,7 +63,7 @@ singleBinary:
 {{ end }}
   persistence:
     enabled: true
-    size: {{ if eq .Profile "dev" }}1Gi{{ else }}5Gi{{ end }}
+    size: {{ if eq .Profile "dev" }}1Gi{{ else if .S3.Bucket }}5Gi{{ else }}25Gi{{ end }}
     storageClass: {{ .StorageClass | quote }}
     whenDeleted: Retain
     whenScaled: Retain

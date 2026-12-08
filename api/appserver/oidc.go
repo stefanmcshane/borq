@@ -17,6 +17,7 @@ import (
 )
 
 type oidcAttempt struct {
+	oauthAttempt string
 	login        bool
 	connection   apps.OrganizationOidcTest
 	organization string
@@ -70,6 +71,13 @@ func (tests *oidcTests) startLogin(writer http.ResponseWriter, request *http.Req
 func (tests *oidcTests) queueAttempt(writer http.ResponseWriter, request *http.Request, connection apps.OrganizationOidcTest, organization string, login, secure bool) {
 	state, cookie := oidcRandom(), oidcRandom()
 	attempt := oidcAttempt{connection: connection, organization: organization, login: login, cookieHash: sha256.Sum256([]byte(cookie)), nonce: oidcRandom(), verifier: oidcRandom(), expires: time.Now().Add(5 * time.Minute)}
+	authorizeURL := connection.Client.AuthorizationURL(state, attempt.nonce, attempt.verifier)
+	if login {
+		if pending, value, ok := tests.authentication.oauthPending(request); ok && pending.renewable {
+			attempt.oauthAttempt = value
+			authorizeURL = connection.Client.OfflineAuthorizationURL(state, attempt.nonce, attempt.verifier)
+		}
+	}
 	tests.mutex.Lock()
 	tests.expire()
 	if len(tests.pending) >= 64 {
@@ -82,7 +90,7 @@ func (tests *oidcTests) queueAttempt(writer http.ResponseWriter, request *http.R
 	writeOidcCookie(writer, cookie, secure, 300)
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(writer, request, connection.Client.AuthorizationURL(state, attempt.nonce, attempt.verifier), http.StatusSeeOther)
+	http.Redirect(writer, request, authorizeURL, http.StatusSeeOther)
 }
 
 func oidcRandom() string {
@@ -181,7 +189,11 @@ func (tests *oidcTests) callback(writer http.ResponseWriter, request *http.Reque
 			authProblem(writer, http.StatusForbidden, message)
 			return
 		}
-		if tests.authentication.createSession(writer, request, browserSession{login: login, expires: login.ExpiresAt, logoutURL: authentication.LogoutURL}) {
+		session := browserSession{login: login, expires: login.ExpiresAt, logoutURL: authentication.LogoutURL}
+		if attempt.oauthAttempt != "" {
+			session.oauthAttempt, session.providerRefresh, session.providerNonce = attempt.oauthAttempt, authentication.RefreshToken, attempt.nonce
+		}
+		if tests.authentication.createSession(writer, request, session) {
 			http.Redirect(writer, request, tests.authentication.oauthLoginReturn(request, "/?"+url.Values{"organization": {attempt.organization}}.Encode()), http.StatusSeeOther)
 		}
 		return

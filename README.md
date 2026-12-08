@@ -1031,7 +1031,7 @@ CPU is total cores across replicas (displayed as mCPU); memory is total working-
 bytes (displayed as MiB), averaged over each interval. Missing samples remain gaps,
 and accessible measurement tables accompany each chart. History starts when collection
 begins; the three-day view does not invent earlier data. Development monitoring retains
-up to 96 hours, production seven days, subject to configured storage limits.
+up to 96 hours, production up to 30 days, subject to configured storage limits.
 
 The UI sends every action through the same validated API used by the CLI and MCP.
 Browser mutations have origin protection, and secret-bearing pages and downloads
@@ -1190,7 +1190,7 @@ aggregations. Responses are capped at 8 MiB and store requests time out after
 In the UI, open a space's **Logs** or **Metrics** tab and expand **Advanced LogQL
 query** or **Advanced PromQL query**. The console supports range and instant
 queries, native JSON results, and JSON downloads. History depends on collection
-and retention; production defaults retain seven days and development retains four days.
+and retention; production targets 30 days and development targets four days.
 
 The MCP endpoint requires a bearer token and shares the API's organization and
 per-operation permission checks, including separate permission for credential
@@ -1204,7 +1204,7 @@ protected resource metadata at `/.well-known/oauth-protected-resource/api/mcp`
 and authorization server metadata at `/.well-known/oauth-authorization-server`.
 Client ID Metadata Documents (CIMD) identify public clients by an HTTPS URL.
 The metadata must contain the exact `client_id`, a `client_name`, and
-`redirect_uris`. Borq accepts `token_endpoint_auth_method: none` or its omission,
+`redirect_uris`. Borq accepts public clients that advertise `none` or omit client authentication,
 requires authorization code flow with PKCE S256, and verifies the exact redirect
 URI against the fetched document. Client metadata must be publicly reachable;
 Borq blocks private network addresses and metadata redirects.
@@ -1217,13 +1217,20 @@ and OAuth clients share the organization permission catalog. You need
 tokens the client creates are bound to the same resource and cannot outlive
 the credential that created them.
 
-MCP OAuth tokens work only at the issuing origin's `/api/mcp` endpoint and
-expire within one hour or when the verified identity expires, whichever comes
-first. Membership changes and revocation still apply. Issued tokens survive
-server restarts when Borq reopens its management database. Clients upgrading
-from process-local OAuth tokens must reconnect once. Borq supports manually
-configured API bearer tokens. OAuth refresh tokens, dynamic client registration,
-and confidential CIMD clients are unsupported.
+MCP access tokens work only at the issuing origin's `/api/mcp` endpoint. Each
+expires within an hour or when the verified OIDC identity expires, whichever
+comes first. A client that declares the `refresh_token` grant or requests
+`offline_access` can renew an approved connection. The organization's identity
+provider must issue a refresh token for Borq and return a signed ID token on
+renewal. Borq verifies the identity and current organization permissions again
+before issuing each replacement. Providers without offline access require
+interactive sign-in when access expires.
+
+Borq rotates the refresh token on every use. Clients must save the replacement.
+The connection expires after 30 days without renewal. You can revoke it earlier
+in **Account → Your API tokens**. Membership and provider changes still apply.
+Connections survive server restarts with the management database. After upgrading,
+reconnect an existing access-token-only client once to authorize renewal.
 
 The conversion endpoints use the same app model:
 
@@ -1791,8 +1798,37 @@ for setup and independent recovery.
 The baseline uses single replicas, small local volumes, and no HA. Borq's SQLite
 volume is 1Gi. The `borq-local` StorageClass uses k3s's local-path provisioner, waits
 for a consuming pod, and retains volumes. Dev Prometheus and Loki each use 1Gi with
-four-day retention; production defaults use 5Gi with seven-day retention. Supply
-`--storage-class` when an existing cluster uses another provisioner.
+four-day retention. Production targets 30 days for logs and metrics. New production
+installations request 25Gi for Prometheus and 25Gi for filesystem-backed Loki.
+Prometheus drops the oldest blocks when it reaches either 30 days or 20GB.
+With external S3, Loki requests 5Gi for local work. Allow more than 30 days in
+the bucket lifecycle policy. Supply `--storage-class` to select another provisioner.
+
+Before upgrading a production installation with existing 5Gi volumes, check the
+storage class and available disk. Borq's default `borq-local` class has volume
+expansion disabled. Loki's StatefulSet also has an immutable volume claim
+template. To upgrade with the existing 5Gi volumes, merge the following values
+into your exported management configuration and run
+`borq management apply -f management.yaml`.
+
+```yaml
+components:
+  loki:
+    values:
+      singleBinary:
+        persistence:
+          size: 5Gi
+  prometheus:
+    values:
+      server:
+        persistentVolume:
+          size: 5Gi
+        retentionSize: 4GB
+```
+
+These overrides keep the 30-day time target. Actual history depends on ingestion
+and available storage. For a larger volume, plan a data-preserving expansion or
+migration appropriate to your storage driver before increasing those values.
 
 ### Production and existing clusters
 

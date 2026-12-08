@@ -192,6 +192,11 @@ func TestOrganizationOidcBrowserFlow(t *testing.T) {
 // It does not emulate Kubernetes controllers or manufacture lifecycle success.
 func oidcProviderFixture(t *testing.T, emailVerified bool) (*httptest.Server, string, *atomic.Int32) {
 	t.Helper()
+	return oidcProviderWithRefresh(t, emailVerified, nil)
+}
+
+func oidcProviderWithRefresh(t *testing.T, emailVerified bool, onRefresh func()) (*httptest.Server, string, *atomic.Int32) {
+	t.Helper()
 	assert := is.New(t)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	assert.NoErr(err)
@@ -200,6 +205,7 @@ func oidcProviderFixture(t *testing.T, emailVerified bool) (*httptest.Server, st
 	var mutex sync.Mutex
 	documents := map[string]map[string]string{}
 	codes := map[string]url.Values{}
+	refreshTokens := map[string]url.Values{}
 	logoutReturns := map[string]string{}
 	// HTTP handlers and the test share the exchange count to prove pre-exchange rejection.
 	exchanges := &atomic.Int32{}
@@ -230,11 +236,36 @@ func oidcProviderFixture(t *testing.T, emailVerified bool) (*httptest.Server, st
 		id, secret, ok := request.BasicAuth()
 		original := codes[request.Form.Get("code")]
 		challenge := sha256.Sum256([]byte(request.Form.Get("code_verifier")))
-		if !ok || id != "borq-client" || secret != "private-client-secret" || original == nil || original.Get("code_challenge_method") != "S256" || original.Get("code_challenge") != base64.RawURLEncoding.EncodeToString(challenge[:]) || original.Get("redirect_uri") != request.Form.Get("redirect_uri") {
+		if !ok || id != "borq-client" || secret != "private-client-secret" {
+			http.Error(writer, "private-client-error", http.StatusUnauthorized)
+			return
+		}
+		expiry := time.Now().Add(time.Minute)
+		refreshing := request.Form.Get("grant_type") == "refresh_token"
+		if refreshing {
+			if onRefresh != nil {
+				onRefresh()
+			}
+			original = refreshTokens[request.Form.Get("refresh_token")]
+			if original == nil {
+				writer.Header().Set("Content-Type", "application/json")
+				writer.WriteHeader(http.StatusBadRequest)
+				_, _ = writer.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
+			delete(refreshTokens, request.Form.Get("refresh_token"))
+		} else if original == nil || original.Get("code_challenge_method") != "S256" || original.Get("code_challenge") != base64.RawURLEncoding.EncodeToString(challenge[:]) || original.Get("redirect_uri") != request.Form.Get("redirect_uri") {
 			http.Error(writer, "private-token-error", http.StatusBadRequest)
 			return
 		}
-		claims := map[string]any{"iss": provider.URL, "aud": id, "sub": "account-123", "name": "<script>untrusted</script>", "email": "owner@example.test", "nonce": original.Get("nonce"), "exp": time.Now().Add(time.Minute).Unix()}
+		offline := strings.Contains(original.Get("scope"), "offline_access") && original.Get("prompt") == "consent"
+		if offline && !refreshing {
+			expiry = time.Now().Add(5 * time.Second)
+		}
+		claims := map[string]any{"iss": provider.URL, "aud": id, "sub": "account-123", "name": "<script>untrusted</script>", "email": "owner@example.test", "exp": expiry.Unix()}
+		if !refreshing {
+			claims["nonce"] = original.Get("nonce")
+		}
 		if emailVerified {
 			claims["email_verified"] = true
 		}
@@ -248,7 +279,13 @@ func oidcProviderFixture(t *testing.T, emailVerified bool) (*httptest.Server, st
 		assert.NoErr(err)
 		logoutReturns[raw] = callback.Scheme + "://" + callback.Host + "/login"
 		writer.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(writer).Encode(map[string]any{"access_token": "private-access-token", "token_type": "Bearer", "id_token": raw})
+		response := map[string]any{"access_token": "private-access-token", "token_type": "Bearer", "id_token": raw}
+		if offline {
+			value := oidcRandom()
+			refreshTokens[value] = original
+			response["refresh_token"] = value
+		}
+		_ = json.NewEncoder(writer).Encode(response)
 		delete(codes, request.Form.Get("code"))
 	})
 	mux.HandleFunc("GET /end-session", func(writer http.ResponseWriter, request *http.Request) {

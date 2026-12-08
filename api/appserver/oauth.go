@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ type oauthState struct {
 }
 
 type oauthAuthorization struct {
+	renewable, offlineScope              bool
 	client                               oauthClientMetadata
 	redirect, resource, state, challenge string
 	scopes                               []apps.Permission
@@ -36,9 +38,10 @@ type oauthAuthorization struct {
 }
 
 type oauthCode struct {
-	authorization oauthAuthorization
-	principal     apps.Principal
-	expires       time.Time
+	providerRefresh, providerNonce string
+	authorization                  oauthAuthorization
+	principal                      apps.Principal
+	expires                        time.Time
 }
 
 func newOAuthState() *oauthState {
@@ -141,8 +144,8 @@ func (auth *authentication) oauthServerMetadata(writer http.ResponseWriter, requ
 		Scopes         []string `json:"scopes_supported"`
 		Cimd           bool     `json:"client_id_metadata_document_supported"`
 		ResponseIssuer bool     `json:"authorization_response_iss_parameter_supported"`
-	}{origin, origin + "/api/auth/oauth/authorize", origin + "/api/auth/oauth/token", []string{"code"}, []string{"authorization_code"},
-		[]string{"none"}, []string{"S256"}, auth.oauth.scopes, true, true})
+	}{origin, origin + "/api/auth/oauth/authorize", origin + "/api/auth/oauth/token", []string{"code"}, []string{"authorization_code", "refresh_token"},
+		[]string{"none"}, []string{"S256"}, append(slices.Clone(auth.oauth.scopes), "offline_access"), true, true})
 }
 
 func (state *oauthState) expire() {

@@ -26,7 +26,8 @@ type browserSession struct {
 	admin   bool
 	expires time.Time
 	// The provider's verified logout hint is kept only in this private process-local session.
-	logoutURL string
+	logoutURL                                    string
+	oauthAttempt, providerRefresh, providerNonce string
 }
 
 func (session browserSession) principal() apps.Principal {

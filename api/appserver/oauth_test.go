@@ -35,8 +35,13 @@ type oauthFixture struct {
 
 func newOAuthFixture(t *testing.T) oauthFixture {
 	t.Helper()
+	return oauthClientFixture(t, nil, nil)
+}
+
+func oauthClientFixture(t *testing.T, grantTypes []string, onRefresh func()) oauthFixture {
+	t.Helper()
 	assert := is.New(t)
-	provider, kubeconfig, _ := oidcProviderFixture(t, true)
+	provider, kubeconfig, _ := oidcProviderWithRefresh(t, true, onRefresh)
 	input := NewInput{Port: 7833, DataDir: t.TempDir(), ManagementKubeconfigPath: kubeconfig}
 	runtime, err := New(t.Context(), input)
 	assert.NoErr(err)
@@ -51,7 +56,7 @@ func newOAuthFixture(t *testing.T) oauthFixture {
 	metadata := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(writer).Encode(oauthClientMetadata{ID: "https://" + request.Host + "/client.json", Name: "Example MCP client",
-			RedirectURIs: []string{"https://client.example/callback"}, AuthMethod: "none", GrantTypes: []string{"authorization_code"}, ResponseTypes: []string{"code"}})
+			RedirectURIs: []string{"https://client.example/callback"}, AuthMethod: "private_key_jwt", AuthMethods: []string{"none", "private_key_jwt"}, GrantTypes: grantTypes, ResponseTypes: []string{"code"}})
 	}))
 	t.Cleanup(metadata.Close)
 	// Isolate the HTTPS fixture's certificate and network. Production SSRF guards
@@ -205,12 +210,14 @@ func TestMcpOAuthDiscovery(t *testing.T) {
 		for _, permission := range apps.OrganizationPermissionCatalog() {
 			scopes = append(scopes, string(permission.Value))
 		}
-		assert.Equal(metadata["scopes_supported"], scopes)
 		if strings.Contains(path, "authorization-server") {
+			assert.Equal(metadata["scopes_supported"], append(scopes, "offline_access"))
+			assert.Equal(metadata["grant_types_supported"], []any{"authorization_code", "refresh_token"})
 			assert.Equal(metadata["issuer"], fixture.server.URL)
 			assert.Equal(metadata["client_id_metadata_document_supported"], true)
 			assert.Equal(metadata["code_challenge_methods_supported"], []any{"S256"})
 		} else {
+			assert.Equal(metadata["scopes_supported"], scopes)
 			assert.Equal(metadata["resource"], fixture.server.URL+"/api/mcp")
 			assert.Equal(metadata["authorization_servers"], []any{fixture.server.URL})
 		}
@@ -460,6 +467,117 @@ func TestMcpOAuthMemberRevocation(t *testing.T) {
 	_, err = fixture.runtime.manager.PutOrganizationMember(admin, "team", original.ID, apps.OrganizationMemberInput{RoleIDs: original.RoleIDs, Revision: member.Revision})
 	assert.NoErr(err)
 	assert.Equal(fixture.mcpStatus(token), http.StatusUnauthorized)
+}
+
+// TestMcpOAuthRefresh renews after the original signed identity expires and the server
+// restarts, then verifies that replay revokes the rotated connection.
+func TestMcpOAuthRefresh(t *testing.T) {
+	assert := is.New(t)
+	fixture := newOAuthFixture(t)
+	address, verifier := fixture.authorization("organization:read offline_access")
+	csrf := fixture.consent(t, address)
+	redirect := fixture.approve(t, csrf, "allow", "organization:read")
+	status, grant := fixture.exchange(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {fixture.clientID}, "redirect_uri": {"https://client.example/callback"}, "resource": {fixture.server.URL + "/api/mcp"}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier}})
+	assert.Equal(status, http.StatusOK)
+	access := grant["access_token"].(string)
+	refresh := grant["refresh_token"].(string)
+	assert.Equal(grant["scope"], "organization:read offline_access")
+	assert.Equal(fixture.mcpStatus(access), http.StatusOK)
+	assert.Equal(fixture.mcpStatus(refresh), http.StatusUnauthorized)
+	fixture.server.Close()
+	assert.NoErr(fixture.runtime.Close())
+	reopened, err := New(t.Context(), fixture.input)
+	assert.NoErr(err)
+	defer reopened.Close()
+	fixture.runtime = reopened
+	exchange := func(values url.Values) (int, map[string]any) {
+		request := httptest.NewRequest(http.MethodPost, fixture.server.URL+"/api/auth/oauth/token", strings.NewReader(values.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		reopened.http.Handler.ServeHTTP(response, request)
+		var result map[string]any
+		assert.NoErr(json.Unmarshal(response.Body.Bytes(), &result))
+		return response.Code, result
+	}
+	values := url.Values{"grant_type": {"refresh_token"}, "client_id": {fixture.clientID}, "refresh_token": {refresh}}
+	for _, test := range []struct{ field, value, code string }{{"resource", fixture.server.URL + "/api/v1", "invalid_grant"}, {"client_id", "another-client", "invalid_grant"}, {"scope", "token:create", "invalid_scope"}} {
+		changed := url.Values{}
+		for key, value := range values {
+			changed[key] = value
+		}
+		changed.Set(test.field, test.value)
+		status, result := exchange(changed)
+		assert.Equal(status, http.StatusBadRequest)
+		assert.Equal(result["error"], test.code)
+	}
+	// Wait past the actual ID-token expiry, independent of test runner or wall-clock speed.
+	deadline := time.Now().Add(6 * time.Second)
+	for fixture.mcpStatus(access) == http.StatusOK && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	assert.Equal(fixture.mcpStatus(access), http.StatusUnauthorized)
+	status, newGrant := exchange(values)
+	assert.Equal(status, http.StatusOK)
+	assert.Equal(newGrant["scope"], grant["scope"])
+	assert.True(newGrant["refresh_token"] != refresh)
+	assert.True(newGrant["expires_in"].(float64) > 5)
+	assert.Equal(fixture.mcpStatus(newGrant["access_token"].(string)), http.StatusOK)
+	values.Set("refresh_token", newGrant["refresh_token"].(string))
+	status, latest := exchange(values)
+	assert.Equal(status, http.StatusOK)
+	assert.Equal(fixture.mcpStatus(latest["access_token"].(string)), http.StatusOK)
+	values.Set("refresh_token", refresh)
+	status, again := exchange(values)
+	assert.Equal(status, http.StatusBadRequest)
+	assert.Equal(again["error"], "invalid_grant")
+	values.Set("refresh_token", latest["refresh_token"].(string))
+	status, again = exchange(values)
+	assert.Equal(again["error"], "invalid_grant")
+	assert.Equal(status, http.StatusBadRequest)
+	assert.Equal(fixture.mcpStatus(latest["access_token"].(string)), http.StatusUnauthorized)
+}
+
+// TestMcpOAuthRefreshDuringEdit exercises ChatGPT-style client metadata and edits the
+// account grant after the provider accepts renewal but before Borq issues credentials.
+func TestMcpOAuthRefreshDuringEdit(t *testing.T) {
+	assert := is.New(t)
+	var fixture oauthFixture
+	var owner context.Context
+	var token apps.ApiTokenSummary
+	edit := sync.OnceFunc(func() {
+		assert.NoErr(fixture.runtime.manager.UpdateApiTokenPermissions(owner, token.ID, token.Revision, []apps.Permission{apps.PermissionOrganizationRead, apps.PermissionSpaceRead}))
+	})
+	fixture = oauthClientFixture(t, []string{"authorization_code", "refresh_token"}, edit)
+	address, verifier := fixture.authorization("organization:read space:read")
+	csrf := fixture.consent(t, address)
+	redirect := fixture.approve(t, csrf, "allow", "organization:read")
+	status, grant := fixture.exchange(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {fixture.clientID}, "redirect_uri": {"https://client.example/callback"}, "resource": {fixture.server.URL + "/api/mcp"}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier}})
+	assert.Equal(status, http.StatusOK)
+	resourceURL, _ := url.Parse(fixture.server.URL)
+	req := httptest.NewRequest(http.MethodGet, fixture.server.URL, nil)
+	for _, cookie := range fixture.browser.Jar.Cookies(resourceURL) {
+		req.AddCookie(cookie)
+	}
+	session, ok := fixture.runtime.authentication.session(req)
+	assert.True(ok)
+	owner = apps.WithPrincipal(t.Context(), session.principal())
+	tokens, err := fixture.runtime.manager.ListApiTokens(owner)
+	assert.NoErr(err)
+	assert.Equal(len(tokens), 1)
+	token = tokens[0]
+	values := url.Values{"grant_type": {"refresh_token"}, "client_id": {fixture.clientID}, "refresh_token": {grant["refresh_token"].(string)}, "scope": {"organization:read"}}
+	status, result := fixture.exchange(t, values)
+	assert.Equal(status, http.StatusBadRequest)
+	assert.Equal(result["error"], "invalid_scope")
+	values.Del("scope")
+	status, result = fixture.exchange(t, values)
+	assert.Equal(status, http.StatusOK)
+	assert.Equal(result["scope"], "organization:read space:read")
+	assert.NoErr(fixture.runtime.manager.RevokeApiToken(owner, token.ID))
+	values.Set("refresh_token", result["refresh_token"].(string))
+	status, result = fixture.exchange(t, values)
+	assert.Equal(status, http.StatusBadRequest)
+	assert.Equal(result["error"], "invalid_grant")
 }
 
 // TestMcpOAuthRestart authenticates the issued bearer against the reopened database.

@@ -52,8 +52,12 @@ func TestOidcCodeFlow(t *testing.T) {
 		assert.True(ok)
 		assert.Equal(id, "borq-client")
 		assert.Equal(secret, "private-client-secret")
-		assert.Equal(request.Form.Get("code_verifier"), strings.Repeat("v", 43))
-		assert.Equal(request.Form.Get("redirect_uri"), callbackURL)
+		if request.Form.Get("grant_type") == "refresh_token" {
+			assert.Equal(request.Form.Get("refresh_token"), "private-refresh-token")
+		} else {
+			assert.Equal(request.Form.Get("code_verifier"), strings.Repeat("v", 43))
+			assert.Equal(request.Form.Get("redirect_uri"), callbackURL)
+		}
 		payload, err := json.Marshal(claims)
 		assert.NoErr(err)
 		signed, err := signer.Sign(payload)
@@ -108,6 +112,30 @@ func TestOidcCodeFlow(t *testing.T) {
 			assert.Equal(identity.Email, "person@example.test")
 			assert.True(identity.EmailVerified)
 			assert.Equal(authentication.LogoutURL, "")
+		})
+	}
+	for _, test := range []struct {
+		name, subject, nonce string
+		valid                bool
+	}{
+		{"renewed identity", "account-123", "", true},
+		{"original nonce retained", "account-123", "test-nonce", true},
+		{"changed identity", "someone-else", "", false},
+		{"wrong refresh nonce", "account-123", "different", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assert := is.New(t)
+			claims = map[string]any{"iss": server.URL, "aud": "borq-client", "sub": test.subject, "exp": time.Now().Add(time.Hour).Unix()}
+			if test.nonce != "" {
+				claims["nonce"] = test.nonce
+			}
+			renewed, err := client.Refresh(t.Context(), "private-refresh-token", "test-nonce", "account-123")
+			if !test.valid {
+				assert.Equal(err, ErrRefreshDenied)
+				return
+			}
+			assert.NoErr(err)
+			assert.Equal(renewed.RefreshToken, "private-refresh-token")
 		})
 	}
 	// Synthetic Microsoft tokens are still signed and verified; only their key

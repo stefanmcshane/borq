@@ -115,6 +115,30 @@ func TestCatalogValuesResolveWithoutSecrets(t *testing.T) {
 	}
 }
 
+// TestTelemetryRetentionDefaults verifies the installed chart values for each storage backend.
+func TestTelemetryRetentionDefaults(t *testing.T) {
+	for _, test := range []struct{ profile, bucket, logs, metrics, lokiVolume, prometheusVolume, metricsSize string }{
+		{"dev", "", "96h", "96h", "1Gi", "1Gi", "768MB"},
+		{"production", "", "720h", "30d", "25Gi", "25Gi", "20GB"},
+		{"production", "external-bucket", "720h", "30d", "5Gi", "25Gi", "20GB"},
+	} {
+		t.Run(test.profile+"/"+test.bucket, func(t *testing.T) {
+			assert := is.New(t)
+			input := valuesInput{Settings: Settings{Profile: test.profile, S3: S3Settings{Bucket: test.bucket, Endpoint: "https://s3.example"}}}
+			loki, err := renderComponentValues(component{Name: "loki", Values: "loki.yaml"}, input)
+			assert.NoErr(err)
+			assert.Equal(loki["loki"].(map[string]any)["limits_config"].(map[string]any)["retention_period"], test.logs)
+			assert.Equal(loki["singleBinary"].(map[string]any)["persistence"].(map[string]any)["size"], test.lokiVolume)
+			metrics, err := renderComponentValues(component{Name: "prometheus", Values: "prometheus.yaml"}, input)
+			assert.NoErr(err)
+			server := metrics["server"].(map[string]any)
+			assert.Equal(server["retention"], test.metrics)
+			assert.Equal(server["retentionSize"], test.metricsSize)
+			assert.Equal(server["persistentVolume"].(map[string]any)["size"], test.prometheusVolume)
+		})
+	}
+}
+
 // TestPodHistoryChartScope verifies development renders a scheduled worker with
 // namespace-only pod permissions, while production retains its existing policy.
 func TestPodHistoryChartScope(t *testing.T) {

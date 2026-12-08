@@ -10,10 +10,10 @@ server:
   fullnameOverride: prometheus-server
   persistentVolume:
     enabled: true
-    size: {{ if eq .Profile "dev" }}1Gi{{ else }}5Gi{{ end }}
+    size: {{ if eq .Profile "dev" }}1Gi{{ else }}25Gi{{ end }}
     storageClass: {{ .StorageClass | quote }}
-  retention: {{ if eq .Profile "dev" }}96h{{ else }}7d{{ end }}
-  retentionSize: {{ if eq .Profile "dev" }}768MB{{ else }}4GB{{ end }}
+  retention: {{ if eq .Profile "dev" }}96h{{ else }}30d{{ end }}
+  retentionSize: {{ if eq .Profile "dev" }}768MB{{ else }}20GB{{ end }}
   extraFlags:
     - web.enable-lifecycle
     - web.enable-remote-write-receiver

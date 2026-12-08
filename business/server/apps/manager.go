@@ -190,6 +190,8 @@ type Manager struct {
 }
 
 type managerRuntime struct {
+	// Serialize provider refreshes for a connection without blocking ordinary management requests.
+	refreshing              sync.Map
 	managementBootstrapOnly bool
 	managementRunsMutex     sync.Mutex
 	managementRuns          map[string]bool

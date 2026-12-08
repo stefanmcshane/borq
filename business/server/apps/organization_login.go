@@ -215,7 +215,14 @@ func (manager Manager) isProvisionedPocketIdAdministrator(ctx context.Context, p
 
 // ValidateOrganizationLogin checks durable authorization without contacting the identity provider.
 func (manager Manager) ValidateOrganizationLogin(ctx context.Context, login OrganizationLogin) error {
-	if login.OrganizationID == "" || login.Subject == "" || !login.ExpiresAt.After(time.Now()) {
+	if !login.ExpiresAt.After(time.Now()) {
+		return organizationLoginDenied()
+	}
+	return manager.validateOrganizationBinding(ctx, login)
+}
+
+func (manager Manager) validateOrganizationBinding(ctx context.Context, login OrganizationLogin) error {
+	if login.OrganizationID == "" || login.Subject == "" {
 		return organizationLoginDenied()
 	}
 	provider, _, err := manager.organizationLoginProvider(ctx, login.Organization)

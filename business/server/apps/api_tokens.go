@@ -65,14 +65,14 @@ func (manager Manager) ListApiTokens(ctx context.Context) ([]ApiTokenSummary, er
 		if err := json.Unmarshal(record.Value, &stored); err != nil {
 			return nil, err
 		}
-		if !ownsApiToken(owner, stored.Login) || !time.Now().Before(stored.ExpiresAt) {
+		if !ownsApiToken(owner, stored.Login) || !time.Now().Before(stored.grantExpiry()) {
 			continue
 		}
 		name := stored.Name
 		if name == "" {
 			name = "User token"
 		}
-		tokens = append(tokens, ApiTokenSummary{OAuthClientID: stored.OAuthClientID, Revision: record.Revision, PermissionLimit: stored.PermissionLimit, ID: record.Key, Name: name, Permissions: stored.Permissions, CreatedAt: stored.CreatedAt, ExpiresAt: stored.ExpiresAt})
+		tokens = append(tokens, ApiTokenSummary{OAuthClientID: stored.OAuthClientID, Revision: record.Revision, PermissionLimit: stored.PermissionLimit, ID: record.Key, Name: name, Permissions: stored.Permissions, CreatedAt: stored.CreatedAt, ExpiresAt: stored.grantExpiry()})
 	}
 	slices.SortFunc(tokens, func(left, right ApiTokenSummary) int {
 		if order := right.CreatedAt.Compare(left.CreatedAt); order != 0 {
@@ -113,7 +113,7 @@ func (manager Manager) UpdateApiTokenPermissions(ctx context.Context, id string,
 	if err != nil {
 		return err
 	}
-	if !ownsApiToken(owner, stored.Login) || !time.Now().Before(stored.ExpiresAt) {
+	if !ownsApiToken(owner, stored.Login) || !time.Now().Before(stored.grantExpiry()) {
 		return ErrNotFound
 	}
 	if err := manager.Authorize(ctx, PermissionTokenCreate, owner.Organization); err != nil {
@@ -167,7 +167,7 @@ func (manager Manager) oauthTokenSlot(ctx context.Context) ([]sqlite.Write, erro
 		if token.OAuthResource == "" {
 			continue
 		}
-		if now.Before(token.ExpiresAt) {
+		if now.Before(token.grantExpiry()) {
 			active++
 		} else {
 			expired = append(expired, sqlite.Write{Collection: "api-token", Key: record.Key, ExpectedRevision: record.Revision, Delete: true})

@@ -20,6 +20,7 @@ type oauthClientMetadata struct {
 	Name          string          `json:"client_name"`
 	RedirectURIs  []string        `json:"redirect_uris"`
 	AuthMethod    string          `json:"token_endpoint_auth_method"`
+	AuthMethods   []string        `json:"token_endpoint_auth_methods_supported"`
 	GrantTypes    []string        `json:"grant_types"`
 	ResponseTypes []string        `json:"response_types"`
 	Secret        json.RawMessage `json:"client_secret,omitempty"`
@@ -138,7 +139,8 @@ func fetchOAuthClient(ctx context.Context, client http.Client, id string) (oauth
 	var metadata oauthClientMetadata
 	if json.Unmarshal(body, &metadata) != nil || metadata.ID != id || strings.TrimSpace(metadata.Name) == "" || len(metadata.Name) > 200 ||
 		len(metadata.RedirectURIs) == 0 || len(metadata.RedirectURIs) > 64 || len(metadata.Secret) > 0 || len(metadata.SecretExpires) > 0 ||
-		(metadata.AuthMethod != "" && metadata.AuthMethod != "none") ||
+		(metadata.AuthMethods != nil && !slices.Contains(metadata.AuthMethods, "none")) ||
+		(metadata.AuthMethods == nil && metadata.AuthMethod != "" && metadata.AuthMethod != "none") ||
 		(len(metadata.GrantTypes) > 0 && !slices.Contains(metadata.GrantTypes, "authorization_code")) ||
 		(len(metadata.ResponseTypes) > 0 && !slices.Contains(metadata.ResponseTypes, "code")) {
 		return oauthClientMetadata{}, errors.New("invalid or unsupported client metadata")
