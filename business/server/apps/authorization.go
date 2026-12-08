@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -106,35 +107,58 @@ func (manager Manager) Authorize(ctx context.Context, permission Permission, org
 		if organization == principal.Workload.Organization && (permission == PermissionAppRead || permission == PermissionAppDeploy) {
 			return nil
 		}
-		return ErrForbidden
+		return accessDenied(fmt.Sprintf("this request requires %s within the workload's deployment grant", permission))
 	}
 	// Organization grants, including wildcard legacy grants, cannot confer
 	// installation administration or authority to create another organization.
 	switch permission {
 	case PermissionManagementRead, PermissionManagementConfigure, PermissionOrganizationCreate:
-		return ErrForbidden
+		return accessDenied(fmt.Sprintf("%s requires an installation administrator credential", permission))
 	}
-	if organization == "" || organization != principal.Login.Organization || manager.ValidateOrganizationLogin(ctx, principal.Login) != nil {
-		return ErrForbidden
+	if organization == "" || organization != principal.Login.Organization {
+		// A resource's resolved owner can be private. Identify only the caller's organization.
+		return accessDenied(fmt.Sprintf("this credential is scoped to organization %q. Use a resource in that organization with %s", principal.Login.Organization, permission))
+	}
+	if manager.ValidateOrganizationLogin(ctx, principal.Login) != nil {
+		return accessDenied(fmt.Sprintf("sign in again with an organization account that has %s", permission))
 	}
 	grants, err := manager.OrganizationLoginPermissions(ctx, principal.Login)
 	if err != nil {
-		return ErrForbidden
+		return accessDenied(fmt.Sprintf("could not verify the account's %s permission", permission))
 	}
 	if !slices.Contains(grants, permission) && !slices.Contains(grants, Permission("*")) {
-		return ErrForbidden
+		return accessDenied(fmt.Sprintf("your organization account requires %s", permission))
 	}
 	if principal.tokenKey != "" {
 		token, _, err := loadDocument[apiTokenRecord](ctx, manager.database, "api-token", principal.tokenKey)
 		if err != nil || !time.Now().Before(token.ExpiresAt) {
-			return ErrForbidden
+			return accessDenied(fmt.Sprintf("use an active credential with %s", permission))
 		}
 		principal.Permissions = token.Permissions
 	}
 	if slices.Contains(principal.Permissions, permission) || slices.Contains(principal.Permissions, Permission("*")) {
 		return nil
 	}
-	return ErrForbidden
+	return accessDenied(fmt.Sprintf("this credential requires %s", permission))
+}
+
+// accessDenied holds only caller-facing authorization guidance. Underlying provider
+// and store errors must never become part of this message.
+type accessDenied string
+
+func (e accessDenied) Error() string { return ErrForbidden.Error() + ": " + string(e) }
+func (e accessDenied) Unwrap() error { return ErrForbidden }
+
+// AuthorizationMessage returns a public explanation without exposing wrapped diagnostics.
+func AuthorizationMessage(err error) string {
+	if errors.Is(err, ErrUnauthenticated) {
+		return ErrUnauthenticated.Error()
+	}
+	var denial accessDenied
+	if errors.As(err, &denial) {
+		return denial.Error()
+	}
+	return ErrForbidden.Error()
 }
 
 // These errors distinguish absent credentials from an authenticated account
@@ -145,14 +169,20 @@ var (
 )
 
 type apiTokenRecord struct {
-	Name        string            `json:"name,omitempty"`
-	CreatedAt   time.Time         `json:"createdAt,omitempty"`
-	Login       OrganizationLogin `json:"login"`
-	Permissions []Permission      `json:"permissions"`
-	ExpiresAt   time.Time         `json:"expiresAt"`
+	OAuthClientID   string            `json:"oauthClientId,omitempty"`
+	PermissionLimit []Permission      `json:"permissionLimit,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	CreatedAt       time.Time         `json:"createdAt,omitempty"`
+	Login           OrganizationLogin `json:"login"`
+	Permissions     []Permission      `json:"permissions"`
+	ExpiresAt       time.Time         `json:"expiresAt"`
 }
 
 type CreateApiTokenInput struct {
+	// OAuthClientID identifies the verified client to the owner when editing its access.
+	OAuthClientID string `json:"-"`
+	// PermissionLimit records the scopes requested by an OAuth client for subsequent account edits.
+	PermissionLimit []Permission `json:"-"`
 	// Name helps the owner recognize the credential without retaining its secret.
 	Name             string       `json:"name,omitempty"`
 	Permissions      []Permission `json:"permissions"`
@@ -195,7 +225,7 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 	}
 	value := "borq_user_" + rand.Text() + rand.Text()
 	digest := sha256.Sum256([]byte(value))
-	stored := apiTokenRecord{Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires}
+	stored := apiTokenRecord{OAuthClientID: input.OAuthClientID, PermissionLimit: slices.Clone(input.PermissionLimit), Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires}
 	write, err := documentWrite("api-token", hex.EncodeToString(digest[:]), stored, 0)
 	if err != nil {
 		return ApiToken{}, err

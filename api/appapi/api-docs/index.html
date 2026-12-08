@@ -1,12 +1,22 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark dark-mode" data-theme="dark" data-swagger-ui>
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Borq API</title>
+    <meta name="color-scheme" content="dark light">
+    <title>API reference · Borq</title>
+    <script src="/assets/theme.js"></script>
+    <link rel="icon" href="/assets/borq.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/assets/basecoat.min.css">
+    <link rel="stylesheet" href="/assets/theme.css">
+    <link rel="stylesheet" href="/assets/style.css">
     <link rel="stylesheet" href="./swagger-ui.css">
   </head>
-  <body style="margin: 0">
+  <body>
+    <header class="topbar">
+      <a class="workspace-brand" href="/"><img src="/assets/borq.svg" width="32" height="32" alt=""><span>Borq<span class="workspace-brand-caption">Workspace</span></span></a>
+      <button class="btn" data-variant="ghost" data-theme-toggle type="button">Switch theme</button>
+    </header>
     <div id="swagger-ui"></div>
     <noscript>Enable JavaScript to explore the Borq API.</noscript>
     <script src="./swagger-ui-bundle.js"></script>

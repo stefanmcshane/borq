@@ -43,6 +43,18 @@ func TestAccountApiTokens(t *testing.T) {
 	assert.NoErr(err)
 	assert.Equal(len(otherTokens), 0)
 	assert.True(errors.Is(manager.RevokeApiToken(other, id), ErrNotFound))
+	revision := tokens[0].Revision
+	assert.True(errors.Is(manager.UpdateApiTokenPermissions(other, id, revision, nil), ErrNotFound))
+	delegatedEdit := manager.UpdateApiTokenPermissions(WithPrincipal(t.Context(), principal), id, revision, nil)
+	assert.True(errors.Is(delegatedEdit, ErrForbidden))
+	assert.True(strings.Contains(AuthorizationMessage(delegatedEdit), "sign in to Borq with your organization account"))
+	assert.True(errors.Is(manager.UpdateApiTokenPermissions(WithPrincipal(t.Context(), Principal{Login: login, Permissions: []Permission{PermissionTokenCreate}}), id, revision, []Permission{PermissionAppDeploy}), ErrForbidden))
+	assert.NoErr(manager.UpdateApiTokenPermissions(owner, id, revision, []Permission{PermissionAppDeploy}))
+	assert.True(errors.Is(manager.UpdateApiTokenPermissions(owner, id, revision, []Permission{PermissionAppRead}), ErrConflict))
+	unchangedBearer, err := manager.AuthenticateApiToken(t.Context(), token.Token)
+	assert.NoErr(err)
+	assert.Equal(unchangedBearer.Permissions, []Permission{PermissionAppDeploy})
+	assert.True(errors.Is(manager.Authorize(WithPrincipal(t.Context(), principal), PermissionAppRead, "team"), ErrForbidden))
 	_, err = manager.AuthenticateApiToken(t.Context(), token.Token)
 	assert.NoErr(err)
 	// Seed independently scoped old records to ensure every immutable identity
@@ -80,6 +92,9 @@ func TestAccountApiTokens(t *testing.T) {
 	assert.Equal(len(tokens), 2)
 	assert.Equal(tokens[0].Name, "Laptop CLI")
 	assert.Equal(tokens[1].Name, "User token")
+	assert.Equal(tokens[0].Permissions, []Permission{PermissionAppDeploy})
+	assert.Equal(tokens[0].ExpiresAt, token.ExpiresAt.UTC())
+	assert.True(errors.Is(manager.UpdateApiTokenPermissions(owner, "expired", 1, nil), ErrNotFound))
 	// Losing creation grants does not prevent the owner from revoking a token.
 	owner = WithPrincipal(t.Context(), Principal{Login: login})
 	assert.NoErr(manager.RevokeApiToken(owner, id))

@@ -86,12 +86,11 @@ func authorizeApiOperation(manager apps.Manager, next http.Handler, security api
 		}
 		if principal.Workload.Name != "" {
 			if !allowsWorkloadOperation(manager, request, principal.Workload, operation) {
-				writeAuthorizationProblem(writer, apps.ErrForbidden)
+				writeProblem(writer, http.StatusForbidden, fmt.Sprintf("permission denied: this workload grant cannot authorize this request. Use a credential with %s for the target resource", requiredPermission))
 				return
 			}
 			organization = principal.Workload.Organization
 		} else if !principal.Admin {
-
 			if operation == "ListOrganizations" {
 				organization = principal.Login.Organization
 			}
@@ -206,13 +205,11 @@ func operationOrganization(manager apps.Manager, request *http.Request, operatio
 
 func writeAuthorizationProblem(writer http.ResponseWriter, err error) {
 	status := http.StatusForbidden
-	message := apps.ErrForbidden.Error()
 	if errors.Is(err, apps.ErrUnauthenticated) {
 		status = http.StatusUnauthorized
-		message = apps.ErrUnauthenticated.Error()
 		writer.Header().Set("WWW-Authenticate", "Bearer")
 	}
-	writeProblem(writer, status, message)
+	writeProblem(writer, status, apps.AuthorizationMessage(err))
 }
 
 type apiOperationSecurity struct {

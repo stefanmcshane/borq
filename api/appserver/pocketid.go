@@ -10,7 +10,7 @@ import (
 func pocketIdEnrollment(manager apps.Manager) http.Handler {
 	handler := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if err := manager.Authorize(request.Context(), apps.PermissionManagementConfigure, request.PathValue("organization")); err != nil {
-			authProblem(writer, http.StatusForbidden, "Permission denied.")
+			authProblem(writer, http.StatusForbidden, apps.AuthorizationMessage(err))
 			return
 		}
 		writer.Header().Set("Cache-Control", "no-store")

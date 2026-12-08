@@ -1,0 +1,101 @@
+{{define "auth-head"}}<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>{{.}} · Borq</title>
+{{end}}
+{{define "auth-open"}}
+  <script {{if .}}nonce="{{.}}" {{end}}src="/assets/theme.js"></script>
+  <link rel="icon" href="/assets/borq.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/basecoat.min.css">
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body class="auth-page">
+<main class="auth-content">
+  <a class="workspace-brand" href="/login"><img src="/assets/borq.svg" width="32" height="32" alt=""><span>Borq<span class="workspace-brand-caption">Workspace</span></span></a>
+  <section class="card management-panel auth-card">{{end}}
+
+{{define "auth-close"}}
+  </section>
+  <button class="btn" data-variant="ghost" data-theme-toggle type="button">Switch theme</button>
+</main>
+</body>
+</html>{{end}}
+
+{{define "login"}}{{template "auth-head" "Sign in"}}{{template "auth-open"}}
+  <header><h1>Sign in to Borq</h1><p>{{if .Admin}}Setup and recovery access{{else}}Welcome back to your workspace{{end}}</p></header>
+  {{if .Admin}}
+    <p class="field-help">Use the admin token provided by bootstrap to configure organization sign-in or recover access.</p>
+    <form class="form-grid" method="post" action="/api/auth/login">
+      <label>Admin token<input class="input" type="password" name="token" autocomplete="off" required maxlength="4096"></label>
+      <button class="btn" type="submit">Continue as administrator</button>
+    </form>
+    <a class="btn" data-variant="link" href="/login">Sign in with your organization</a>
+  {{else}}
+    <p class="field-help">Choose your organization to continue with its identity provider.</p>
+    {{if .Organizations}}
+      <form class="form-grid" method="post" action="/api/auth/oidc/login">
+        <label for="organization">Organization</label>
+        <select class="select" name="organization" required id="organization">
+          {{if and (gt (len .Organizations) 1) (not .SelectedOrganization)}}<option value="" selected disabled>Choose an organization</option>{{end}}
+          {{range .Organizations}}<option value="{{.}}"{{if eq . $.SelectedOrganization}} selected{{end}}>{{.}}</option>{{end}}
+        </select>
+        <button class="btn" type="submit">Continue to sign in</button>
+      </form>
+    {{else}}
+      <p class="field-help">No organizations are ready for sign-in. Continue with your admin token, then configure OIDC when you are ready.</p>
+    {{end}}
+    <a class="btn" data-variant="link" href="/login/admin">Sign in with an admin token</a>
+  {{end}}
+{{template "auth-close"}}{{end}}
+
+{{define "consent"}}{{template "auth-head" "Authorize connection"}}{{template "auth-open"}}
+  <header>
+    <h1>Connect {{.Client}}</h1>
+    <p><strong>{{.Host}}</strong> is requesting access to the <strong>{{.Organization}}</strong> organization.</p>
+  </header>
+  <form class="form-grid" method="post" action="/api/auth/oauth/consent">
+    <input type="hidden" name="csrf" value="{{.Csrf}}">
+    <fieldset class="form-grid">
+      <legend class="permission-heading">Permissions</legend>
+      {{if .Message}}<p class="request-error" role="alert">{{.Message}}</p>{{end}}
+      {{range .Scopes}}
+        <div class="consent-permission">
+        <label class="checkbox-label">
+          <input class="checkbox" type="checkbox" name="permissions" value="{{.Value}}"{{if not $.Message}} checked{{end}} aria-describedby="description-{{.Value}}">
+          <span>{{.Label}}</span>
+        </label>
+        <p class="field-help" id="description-{{.Value}}">{{.Description}}</p>
+        </div>
+      {{end}}
+    </fieldset>
+    <p class="field-help">After approval, Borq returns you to <code>{{.Redirect}}</code>.</p>
+    <div class="form-actions">
+      <button class="btn" name="decision" value="allow" type="submit">Allow access</button>
+      <button class="btn" data-variant="outline" name="decision" value="deny" type="submit">Cancel</button>
+    </div>
+  </form>
+{{template "auth-close"}}{{end}}
+
+{{define "logout"}}{{template "auth-head" "Signing out"}}{{template "auth-open" .Nonce}}
+  <header><h1>Signing out</h1><p>You are signed out of Borq. Continue to your identity provider to finish signing out.</p></header>
+  <a href="{{.Location}}" class="btn" rel="noreferrer">Finish signing out</a>
+  <script nonce="{{.Nonce}}">window.location.replace({{.Location}});</script>
+{{template "auth-close"}}{{end}}
+
+{{define "oidc-result"}}{{template "auth-head" "OIDC sign-in test"}}{{template "auth-open"}}
+  <header><h1>{{.Title}}</h1><p>{{.Message}}</p></header>
+  {{if .Identity.Subject}}
+    <dl class="permission-definitions">
+      <div><dt>Provider</dt><dd>{{.Identity.Issuer}}</dd></div>
+      <div><dt>Account ID</dt><dd>{{.Identity.Subject}}</dd></div>
+      {{if .Identity.Name}}<div><dt>Name</dt><dd>{{.Identity.Name}}</dd></div>{{end}}
+      {{if .Identity.Email}}<div><dt>Email</dt><dd>{{.Identity.Email}}</dd></div>{{end}}
+    </dl>
+  {{end}}
+  <p class="field-help">This test does not sign you into Borq, grant permissions, or change its current access controls.</p>
+  <a class="btn" data-variant="outline" href="{{.ReturnURL}}">Return to organization authentication settings</a>
+{{template "auth-close"}}{{end}}

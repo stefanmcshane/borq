@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/stefanmcshane/borq/api/webui"
 	"github.com/stefanmcshane/borq/business/server/apps"
 )
 
@@ -152,14 +153,14 @@ func (auth *authentication) oauthPrincipal(request *http.Request, pending oauthA
 	if auth.manager.Authorize(ctx, apps.PermissionTokenCreate, principal.Login.Organization) != nil {
 		return apps.Principal{}, [32]byte{}, false
 	}
+	principal.Permissions = nil
 	for _, scope := range pending.scopes {
-		if auth.manager.Authorize(ctx, scope, principal.Login.Organization) != nil {
-			return apps.Principal{}, [32]byte{}, false
+		if auth.manager.Authorize(ctx, scope, principal.Login.Organization) == nil {
+			principal.Permissions = append(principal.Permissions, scope)
 		}
 	}
 	cookie, _ := request.Cookie("borq-session")
-	principal.Permissions = slices.Clone(pending.scopes)
-	return principal, sha256.Sum256([]byte(cookie.Value)), true
+	return principal, sha256.Sum256([]byte(cookie.Value)), len(principal.Permissions) > 0
 }
 
 func (auth *authentication) oauthConsent(writer http.ResponseWriter, request *http.Request) {
@@ -186,6 +187,10 @@ func (auth *authentication) oauthConsent(writer http.ResponseWriter, request *ht
 	}
 	auth.oauth.pending[sha256.Sum256([]byte(value))] = pending
 	auth.oauth.mutex.Unlock()
+	auth.renderConsent(writer, pending, principal, value, http.StatusOK, "")
+}
+
+func (auth *authentication) renderConsent(writer http.ResponseWriter, pending oauthAuthorization, principal apps.Principal, csrf string, status int, message string) {
 	client, _ := url.Parse(pending.client.ID)
 	if pending.client.ID == cliOAuthClient {
 		client, _ = url.Parse(pending.redirect)
@@ -195,16 +200,24 @@ func (auth *authentication) oauthConsent(writer http.ResponseWriter, request *ht
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// form-action also constrains redirects; approval returns to the verified client's origin.
 	writer.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-	_ = auth.oauth.page.Execute(writer, struct {
-		Client, Host, Redirect, Organization, Csrf string
-		Scopes                                     []apps.Permission
-	}{pending.client.Name, client.Host, pending.redirect, principal.Login.Organization, value, pending.scopes})
+	writer.WriteHeader(status)
+	scopes := make([]webui.PermissionDetail, 0, len(principal.Permissions))
+	for _, scope := range principal.Permissions {
+		scopes = append(scopes, auth.oauth.details[string(scope)])
+	}
+	_ = auth.page.ExecuteTemplate(writer, "consent", struct {
+		Client, Host, Redirect, Organization, Csrf, Message string
+		Scopes                                              []webui.PermissionDetail
+	}{pending.client.Name, client.Host, pending.redirect, principal.Login.Organization, csrf, message, scopes})
 }
 
 func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *http.Request) {
 	request.Body = http.MaxBytesReader(writer, request.Body, 4096)
 	pending, value, ok := auth.oauthPending(request)
-	if request.ParseForm() != nil || !oauthSingleValues(request.PostForm) || !ok ||
+	err := request.ParseForm()
+	selected := request.PostForm["permissions"]
+	delete(request.PostForm, "permissions")
+	if err != nil || !oauthSingleValues(request.PostForm) || !ok ||
 		subtle.ConstantTimeCompare([]byte(request.PostForm.Get("csrf")), []byte(value)) != 1 ||
 		(request.PostForm.Get("decision") != "allow" && request.PostForm.Get("decision") != "deny") {
 		oauthProblem(writer, request, http.StatusBadRequest, "consent", "invalid_request", "Authorization expired or the consent form is invalid.")
@@ -215,6 +228,27 @@ func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *ht
 		oauthProblem(writer, request, http.StatusForbidden, "consent", "access_denied", "Your account or permissions changed. Start sign-in again.")
 		return
 	}
+	allowed := request.PostForm.Get("decision") == "allow"
+	if allowed {
+		if len(selected) == 0 {
+			auth.renderConsent(writer, pending, principal, value, http.StatusBadRequest, "Choose at least one permission or cancel the connection.")
+			return
+		}
+		approved := make([]apps.Permission, 0, len(selected))
+		for _, value := range selected {
+			permission := apps.Permission(value)
+			if !slices.Contains(pending.scopes, permission) || slices.Contains(approved, permission) {
+				oauthProblem(writer, request, http.StatusBadRequest, "consent", "invalid_scope", "Choose only permissions requested by this client.")
+				return
+			}
+			if !slices.Contains(principal.Permissions, permission) {
+				oauthProblem(writer, request, http.StatusForbidden, "consent", "access_denied", "Your account cannot grant that permission.")
+				return
+			}
+			approved = append(approved, permission)
+		}
+		principal.Permissions = approved
+	}
 	code := oidcRandom()
 	auth.oauth.mutex.Lock()
 	auth.oauth.expire()
@@ -224,7 +258,6 @@ func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *ht
 		return
 	}
 	delete(auth.oauth.pending, sha256.Sum256([]byte(value)))
-	allowed := request.PostForm.Get("decision") == "allow"
 	if allowed {
 		auth.oauth.codes[sha256.Sum256([]byte(code))] = oauthCode{authorization: pending, principal: principal, expires: time.Now().Add(time.Minute)}
 	}
@@ -244,5 +277,3 @@ func (auth *authentication) oauthApprove(writer http.ResponseWriter, request *ht
 	writer.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(writer, request, redirect.String(), http.StatusSeeOther)
 }
-
-const oauthConsentPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect an MCP client · Borq</title><link rel="stylesheet" href="/assets/style.css"></head><body><main class="card"><h1>Connect {{.Client}}</h1><p>The client at <strong>{{.Host}}</strong> is requesting access to the <strong>{{.Organization}}</strong> organization.</p><p>Allow these permissions:</p><ul>{{range .Scopes}}<li>{{.}}</li>{{end}}</ul><p>After approval, Borq returns you to <code>{{.Redirect}}</code>.</p><form method="post" action="/api/auth/oauth/consent"><input type="hidden" name="csrf" value="{{.Csrf}}"><button class="btn" name="decision" value="allow" type="submit">Allow access</button><button class="btn" name="decision" value="deny" type="submit">Cancel</button></form></main></body></html>`

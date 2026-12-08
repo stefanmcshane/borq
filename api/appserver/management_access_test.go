@@ -45,6 +45,7 @@ func TestManagementDestroyIdentityRoutes(t *testing.T) {
 		{http.MethodPost, "/account/tokens"},
 		{http.MethodGet, "/api/auth/account"},
 		{http.MethodPost, "/api/auth/account/tokens/example/revoke"},
+		{http.MethodPost, "/api/auth/account/tokens/example/permissions"},
 	} {
 		response := authenticationCall(server.http.Handler, route.method, base+route.path, "", token, cookies...)
 		assert.Equal(response.Code, http.StatusConflict)

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
 // Browser policy permits real signed organization login and provider logout while
@@ -71,9 +71,107 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
       await loginPage.locator("html").getAttribute("data-theme"),
       "light",
     );
+    const callback = "http://127.0.0.1:49321/callback";
+    const verifier = randomBytes(32).toString("base64url");
+    const consent = new URL("/api/auth/oauth/authorize", origin);
+    consent.search = new URLSearchParams({
+      response_type: "code",
+      client_id: "borq-cli",
+      resource: origin + "/api/v1",
+      redirect_uri: callback,
+      code_challenge_method: "S256",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      scope: "organization:read app:read",
+    }).toString();
+    await loginPage.goto(consent.href);
+    await loginPage
+      .getByRole("heading", { name: "Connect Borq CLI" })
+      .waitFor();
+    assert.equal(new URL(loginPage.url()).pathname, "/api/auth/oauth/consent");
+    assert.equal(
+      await loginPage.locator("html").getAttribute("data-theme"),
+      "light",
+    );
+    const card = loginPage.locator(".auth-card");
+    const lightSurface = await card.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    const appRead = loginPage.getByLabel("View applications", { exact: true });
+    assert.equal(await appRead.isChecked(), true);
+    await loginPage.getByLabel("View organization", { exact: true }).uncheck();
+    await appRead.uncheck();
+    await loginPage.getByRole("button", { name: "Allow access" }).click();
+    await loginPage.getByRole("alert").waitFor();
+    assert.equal(await appRead.isChecked(), false);
     await loginPage
       .getByRole("button", { name: "Switch to dark theme", exact: true })
       .click();
+    assert.notEqual(
+      await card.evaluate(
+        (element) => getComputedStyle(element).backgroundColor,
+      ),
+      lightSurface,
+    );
+    await appRead.check();
+    await loginPage.route(callback + "**", (route) =>
+      route.fulfill({ status: 200, body: "Approved" }),
+    );
+    await loginPage.getByRole("button", { name: "Allow access" }).click();
+    await loginPage.waitForURL(
+      (url) =>
+        url.origin + url.pathname === callback && url.searchParams.has("code"),
+    );
+    const exchange = await loginPage.request.post(
+      origin + "/api/auth/oauth/token",
+      {
+        form: {
+          grant_type: "authorization_code",
+          client_id: "borq-cli",
+          resource: origin + "/api/v1",
+          redirect_uri: callback,
+          code: new URL(loginPage.url()).searchParams.get("code"),
+          code_verifier: verifier,
+        },
+      },
+    );
+    assert.equal(exchange.status(), 200);
+    assert.equal((await exchange.json()).scope, "app:read");
+    await loginPage.goto(origin + "/account");
+    await loginPage
+      .getByText("OAuth client borq-cli", { exact: true })
+      .waitFor();
+    await loginPage
+      .getByRole("button", {
+        name: "Edit permissions for Borq CLI",
+        exact: true,
+      })
+      .click();
+    const oauthEditor = loginPage.getByRole("form", {
+      name: "Edit permissions for Borq CLI",
+      exact: true,
+    });
+    assert.equal(await oauthEditor.getByRole("checkbox").count(), 2);
+    assert.equal(
+      await oauthEditor
+        .getByLabel("View applications", { exact: true })
+        .isChecked(),
+      true,
+    );
+    assert.equal(
+      await oauthEditor
+        .getByLabel("View organization", { exact: true })
+        .isChecked(),
+      false,
+    );
+    await oauthEditor
+      .getByRole("button", { name: "Cancel", exact: true })
+      .click();
+    await loginPage
+      .getByRole("button", { name: "Revoke Borq CLI", exact: true })
+      .click();
+    await loginPage
+      .getByText("No active API tokens.", { exact: true })
+      .waitFor();
     assert.equal(theme, "dark");
     await loginPage
       .getByRole("region", { name: "Create API token", exact: true })
@@ -140,6 +238,35 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
       0,
     );
     await loginPage.setViewportSize({ width: 390, height: 844 });
+    const edit = loginPage.getByRole("button", {
+      name: "Edit permissions for Browser CLI",
+      exact: true,
+    });
+    const editor = loginPage.getByRole("form", {
+      name: "Edit permissions for Browser CLI",
+      exact: true,
+    });
+    const save = editor.getByRole("button", {
+      name: "Save permissions",
+      exact: true,
+    });
+    await edit.click();
+    for (const permission of await editor.getByRole("checkbox").all()) {
+      await permission.uncheck();
+    }
+    await save.click();
+    await loginPage
+      .getByText("No permissions granted.", { exact: true })
+      .waitFor();
+    assert.equal((await authorized()).status(), 403);
+    await edit.click();
+    await editor.getByLabel("View organization", { exact: true }).check();
+    await save.click();
+    await loginPage
+      .getByRole("list", { name: "Permissions for Browser CLI" })
+      .getByText("View organization", { exact: true })
+      .waitFor();
+    assert.equal((await authorized()).status(), 200);
     assert.equal(
       await loginPage.evaluate(
         () => document.documentElement.scrollWidth <= window.innerWidth,

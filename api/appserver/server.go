@@ -117,11 +117,7 @@ func New(ctx context.Context, input NewInput) (Server, error) {
 		_ = manager.Close()
 		return Server{}, err
 	}
-	oidcTests, err := newOidcTests(manager, auth)
-	if err != nil {
-		_ = manager.Close()
-		return Server{}, err
-	}
+	oidcTests := newOidcTests(manager, auth)
 	tracing := sdktrace.NewTracerProvider(sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "borq-apps"))))
 	managementContext, cancelManagement := context.WithCancel(ctx)
 	// A pointer keeps worker state shared by value copies of Server and HTTP handlers.

@@ -12,7 +12,7 @@ func validateClusterCredentialAuthority(ctx context.Context, input ClusterInput)
 	if !ok || principal.Admin {
 		return nil
 	}
-	denied := fmt.Errorf("%w: organization accounts must supply a self-contained kubeconfig with static credentials; server files, in-cluster credentials and credential plugins require installation administrator access", ErrForbidden)
+	denied := accessDenied("organization accounts must supply a self-contained kubeconfig with static credentials. Server files, in-cluster credentials and credential plugins require installation administrator access")
 	if input.InCluster || input.KubeconfigPath != "" || input.Kubeconfig == "" {
 		return denied
 	}

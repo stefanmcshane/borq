@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
@@ -33,25 +32,15 @@ type oidcTests struct {
 	manager        apps.Manager
 	mutex          sync.Mutex
 	pending        map[string]oidcAttempt
-	page           *template.Template
 }
 
-func newOidcTests(manager apps.Manager, authentication *authentication) (http.Handler, error) {
-	page, err := template.New("oidc-result").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OIDC sign-in test · Borq</title></head>
-<body><main><h1>{{.Title}}</h1><p>{{.Message}}</p>
-{{if .Identity.Subject}}<dl><dt>Provider</dt><dd>{{.Identity.Issuer}}</dd><dt>Account ID</dt><dd>{{.Identity.Subject}}</dd>{{if .Identity.Name}}<dt>Name</dt><dd>{{.Identity.Name}}</dd>{{end}}{{if .Identity.Email}}<dt>Email</dt><dd>{{.Identity.Email}}</dd>{{end}}</dl>{{end}}
-<p>This test does not sign you into Borq, grant permissions, or change its current access controls.</p>
-<p><a href="{{.ReturnURL}}">Return to organization authentication settings</a></p></main></body></html>`)
-	if err != nil {
-		return nil, err
-	}
-	tests := &oidcTests{manager: manager, authentication: authentication, pending: map[string]oidcAttempt{}, page: page}
+func newOidcTests(manager apps.Manager, authentication *authentication) http.Handler {
+	tests := &oidcTests{manager: manager, authentication: authentication, pending: map[string]oidcAttempt{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/auth/oidc/test/{organization}", tests.start)
 	mux.HandleFunc("POST /api/auth/oidc/login", tests.startLogin)
 	mux.HandleFunc("GET /api/auth/oidc/callback/{provider}", tests.callback)
-	return http.NewCrossOriginProtection().Handler(mux), nil
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 func (tests *oidcTests) startLogin(writer http.ResponseWriter, request *http.Request) {
@@ -105,7 +94,7 @@ func oidcRandom() string {
 func (tests *oidcTests) start(writer http.ResponseWriter, request *http.Request) {
 	organization := request.PathValue("organization")
 	if err := tests.manager.Authorize(request.Context(), apps.PermissionOrganizationConfigure, organization); err != nil {
-		authProblem(writer, http.StatusForbidden, "Permission denied.")
+		authProblem(writer, http.StatusForbidden, apps.AuthorizationMessage(err))
 		return
 	}
 	settings, err := tests.manager.GetOrganizationOidc(request.Context(), organization)
@@ -212,10 +201,10 @@ func (tests *oidcTests) result(writer http.ResponseWriter, status int, organizat
 	writer.Header().Set("Content-Type", "text/html; charset=utf-8")
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Referrer-Policy", "no-referrer")
-	writer.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+	writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
 	writer.WriteHeader(status)
-	_ = tests.page.Execute(writer, struct {
+	_ = tests.authentication.page.ExecuteTemplate(writer, "oidc-result", struct {
 		Title, Message, ReturnURL string
 		Identity                  oidc.Identity
 	}{title, message, "/?" + url.Values{"view": {"organization-authentication"}, "organization": {organization}}.Encode(), identity})

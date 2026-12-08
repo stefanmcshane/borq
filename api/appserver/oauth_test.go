@@ -108,15 +108,15 @@ func (fixture oauthFixture) consent(t *testing.T, address string) string {
 	return match[1]
 }
 
-func (fixture oauthFixture) approve(t *testing.T, csrf, decision string) *url.URL {
+func (fixture oauthFixture) approve(t *testing.T, csrf, decision string, permissions ...string) *url.URL {
 	t.Helper()
-	return fixture.approveTo(t, csrf, decision, "https://client.example/callback")
+	return fixture.approveTo(t, csrf, decision, "https://client.example/callback", permissions...)
 }
 
-func (fixture oauthFixture) approveTo(t *testing.T, csrf, decision, callback string) *url.URL {
+func (fixture oauthFixture) approveTo(t *testing.T, csrf, decision, callback string, permissions ...string) *url.URL {
 	t.Helper()
 	assert := is.New(t)
-	response, err := fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{"csrf": {csrf}, "decision": {decision}})
+	response, err := fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{"csrf": {csrf}, "decision": {decision}, "permissions": permissions})
 	assert.NoErr(err)
 	defer response.Body.Close()
 	assert.Equal(response.StatusCode, http.StatusSeeOther)
@@ -131,7 +131,7 @@ func (fixture oauthFixture) grant(t *testing.T) (url.Values, string) {
 	t.Helper()
 	address, verifier := fixture.authorization("organization:read")
 	csrf := fixture.consent(t, address)
-	redirect := fixture.approve(t, csrf, "allow")
+	redirect := fixture.approve(t, csrf, "allow", "organization:read")
 	is.New(t).Equal(redirect.Query().Get("state"), "client-state")
 	return url.Values{"grant_type": {"authorization_code"}, "client_id": {fixture.clientID}, "redirect_uri": {"https://client.example/callback"},
 		"resource": {fixture.server.URL + "/api/mcp"}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier}}, csrf
@@ -168,7 +168,7 @@ func TestMcpOAuthCimdWorkflow(t *testing.T) {
 		ClientIDMetadataDocumentConfig: &auth.ClientIDMetadataDocumentConfig{URL: fixture.clientID}, RedirectURL: "https://client.example/callback",
 		Client: fixture.server.Client(), AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
 			csrf := fixture.consent(t, args.URL)
-			redirect := fixture.approve(t, csrf, "allow")
+			redirect := fixture.approve(t, csrf, "allow", "organization:read")
 			return &auth.AuthorizationResult{Code: redirect.Query().Get("code"), State: redirect.Query().Get("state"), Iss: redirect.Query().Get("iss")}, nil
 		},
 	})
@@ -366,7 +366,7 @@ func TestMcpOAuthConsentGuards(t *testing.T) {
 	assert.NoErr(err)
 	assert.Equal(response.StatusCode, http.StatusBadRequest)
 	response.Body.Close()
-	request, err := http.NewRequest(http.MethodPost, fixture.server.URL+"/api/auth/oauth/consent", strings.NewReader(url.Values{"csrf": {csrf}, "decision": {"allow"}}.Encode()))
+	request, err := http.NewRequest(http.MethodPost, fixture.server.URL+"/api/auth/oauth/consent", strings.NewReader(url.Values{"csrf": {csrf}, "decision": {"allow"}, "permissions": {"organization:read"}}.Encode()))
 	assert.NoErr(err)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", "https://untrusted.example")
@@ -374,6 +374,12 @@ func TestMcpOAuthConsentGuards(t *testing.T) {
 	assert.NoErr(err)
 	assert.Equal(response.StatusCode, http.StatusForbidden)
 	response.Body.Close()
+	for _, scopes := range [][]string{nil, {"organization:read", "organization:read"}, {"app:deploy"}, {"unknown"}} {
+		response, err := fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{"decision": {"allow"}, "csrf": {csrf}, "permissions": scopes})
+		assert.NoErr(err)
+		assert.Equal(response.StatusCode, http.StatusBadRequest)
+		response.Body.Close()
+	}
 	denied := fixture.approve(t, csrf, "deny")
 	assert.Equal(denied.Query().Get("error"), "access_denied")
 	assert.Equal(denied.Query().Get("code"), "")
@@ -381,10 +387,56 @@ func TestMcpOAuthConsentGuards(t *testing.T) {
 	response, err = fixture.browser.PostForm(fixture.server.URL+"/api/auth/logout", url.Values{})
 	assert.NoErr(err)
 	response.Body.Close()
-	response, err = fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{"csrf": {csrf}, "decision": {"allow"}})
+	response, err = fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{"csrf": {csrf}, "decision": {"allow"}, "permissions": {"organization:read"}})
 	assert.NoErr(err)
 	assert.Equal(response.StatusCode, http.StatusForbidden)
 	response.Body.Close()
+}
+
+// TestMcpOAuthConsentPartialRole verifies that a client can request more access
+// than a member can grant and still receive the approved subset.
+func TestMcpOAuthConsentPartialRole(t *testing.T) {
+	assert := is.New(t)
+	fixture := newOAuthFixture(t)
+	address, _ := fixture.authorization("organization:read")
+	fixture.consent(t, address)
+	admin := apps.WithPrincipal(t.Context(), apps.Principal{Admin: true})
+	members, err := fixture.runtime.manager.ListOrganizationMembers(admin, "team")
+	assert.NoErr(err)
+	role, err := fixture.runtime.manager.CreateOrganizationRole(admin, "team", apps.OrganizationRoleInput{
+		Name: "Token readers", Permissions: []apps.Permission{apps.PermissionOrganizationRead, apps.PermissionTokenCreate},
+	})
+	assert.NoErr(err)
+	_, err = fixture.runtime.manager.PutOrganizationMember(admin, "team", members[0].ID, apps.OrganizationMemberInput{RoleIDs: []string{role.ID}, Revision: members[0].Revision})
+	assert.NoErr(err)
+	fixture.browser.Jar, err = cookiejar.New(nil)
+	assert.NoErr(err)
+
+	address, verifier := fixture.authorization("organization:read app:deploy")
+	csrf := fixture.consent(t, address)
+	status, _, body := oauthGet(t, fixture.browser, fixture.server.URL+"/api/auth/oauth/consent")
+	assert.Equal(status, http.StatusOK)
+	assert.True(strings.Contains(body, "View organization"))
+	assert.True(!strings.Contains(body, "Deploy applications"))
+	response, err := fixture.browser.PostForm(fixture.server.URL+"/api/auth/oauth/consent", url.Values{
+		"decision": {"allow"}, "csrf": {csrf}, "permissions": {"app:deploy"},
+	})
+	assert.NoErr(err)
+	assert.Equal(response.StatusCode, http.StatusForbidden)
+	response.Body.Close()
+	redirect := fixture.approve(t, csrf, "allow", "organization:read")
+	status, result := fixture.exchange(t, url.Values{
+		"grant_type": {"authorization_code"}, "client_id": {fixture.clientID}, "redirect_uri": {"https://client.example/callback"},
+		"resource": {fixture.server.URL + "/api/mcp"}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier},
+	})
+	assert.Equal(status, http.StatusOK)
+	assert.Equal(result["scope"], "organization:read")
+
+	address, _ = fixture.authorization("app:deploy")
+	status, location, _ := oauthGet(t, fixture.browser, address)
+	assert.Equal(status, http.StatusSeeOther)
+	status, _, _ = oauthGet(t, fixture.browser, fixture.server.URL+location)
+	assert.Equal(status, http.StatusForbidden)
 }
 
 // TestMcpOAuthMemberRevocation keeps OAuth handles subject to the same durable
@@ -478,7 +530,7 @@ func TestMcpOAuthPendingAdmission(t *testing.T) {
 		status, _, _ := oauthGet(t, client, address)
 		assert.Equal(status, http.StatusSeeOther)
 	}
-	redirect := fixture.approve(t, csrf, "allow")
+	redirect := fixture.approve(t, csrf, "allow", "organization:read")
 	assert.True(redirect.Query().Get("code") != "")
 }
 
@@ -500,7 +552,7 @@ func TestCliBrowserOAuth(t *testing.T) {
 
 	query.Set("redirect_uri", callback)
 	csrf := fixture.consent(t, path+query.Encode())
-	redirect := fixture.approveTo(t, csrf, "allow", callback)
+	redirect := fixture.approveTo(t, csrf, "allow", callback, "organization:read")
 	assert.Equal(redirect.Query().Get("state"), "cli-state")
 	status, result := fixture.exchange(t, url.Values{"grant_type": {"authorization_code"}, "client_id": {"borq-cli"},
 		"redirect_uri": {callback}, "resource": {resource}, "code": {redirect.Query().Get("code")}, "code_verifier": {verifier}})

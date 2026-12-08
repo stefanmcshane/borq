@@ -1194,7 +1194,10 @@ and retention; production defaults retain seven days and development retains fou
 
 The MCP endpoint requires a bearer token and shares the API's organization and
 per-operation permission checks, including separate permission for credential
-reads. It also shares the API's management readiness checks.
+reads. A permission denial identifies the required grant. If the request targets
+another organization, the message identifies the organization bound to the
+credential. Use `ListOrganizations` and then `ListSpaces` to select a target.
+The MCP endpoint also shares the API's management readiness checks.
 
 OAuth clients can connect without manually supplying a token. Borq advertises
 protected resource metadata at `/.well-known/oauth-protected-resource/api/mcp`
@@ -1208,8 +1211,8 @@ Borq blocks private network addresses and metadata redirects.
 
 Connect from a configured Borq public or private management address, or a
 loopback development address. Sign in with your organization account and approve
-the client's requested permissions. Your account needs `token:create` and every
-requested permission. OAuth cannot grant installation administration or token
+the permissions you want to grant from the client's request. Your account needs
+`token:create` and each permission you approve. OAuth cannot grant installation administration or token
 creation. Issued credentials work only at `/api/mcp`, expire within one hour or
 the verified identity's expiry, and follow the existing membership and token
 revocation rules. A server restart requires clients to sign in again. Refresh
@@ -1371,6 +1374,12 @@ with `chmod 600 borq-user.token` before CLI login. The download expires within
 one hour and cannot outlive the verified OIDC identity. The token API accepts
 lifetimes of up to 24 hours, also limited by that identity's expiry. The bootstrap
 admin token remains available for server setup and recovery.
+
+Under **Account → Your API tokens**, choose **Edit permissions** to add or
+remove access. Saving applies to the same credential on its next request.
+Clear every permission to pause access until you grant it again. For OAuth
+connections, the available permissions are limited to those requested by the
+client and held by your account.
 
 ### Deploy with an OIDC workload
 

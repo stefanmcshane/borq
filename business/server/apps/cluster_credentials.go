@@ -40,17 +40,17 @@ func (manager Manager) GetClusterKubeconfig(ctx context.Context, organization, n
 			expectedID := platform.ClusterID(organization, name)
 			expectedPath := filepath.Join(manager.runtime.credentialsDir, expectedID+".yaml")
 			if cluster.InCluster || cluster.ID != expectedID || filepath.Clean(cluster.KubeconfigPath) != filepath.Clean(expectedPath) {
-				return ClusterKubeconfig{}, ErrForbidden
+				return ClusterKubeconfig{}, accessDenied("exporting server-managed credentials requires installation administrator access")
 			}
 			info, err := os.Lstat(expectedPath)
 			if err != nil || !info.Mode().IsRegular() {
-				return ClusterKubeconfig{}, ErrForbidden
+				return ClusterKubeconfig{}, accessDenied("an organization account can export only an uploaded, self-contained kubeconfig")
 			}
 			// Uploaded configurations are held in Borq's private directory. Read only
 			// that exact owned file, then validate and export the same inline snapshot.
 			uploaded, err := os.ReadFile(expectedPath)
 			if err != nil {
-				return ClusterKubeconfig{}, ErrForbidden
+				return ClusterKubeconfig{}, accessDenied("an organization account can export only an uploaded, self-contained kubeconfig")
 			}
 			cluster.Kubeconfig, cluster.KubeconfigPath = string(uploaded), ""
 		}

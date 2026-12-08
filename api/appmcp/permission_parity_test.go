@@ -110,12 +110,13 @@ func TestPermissionTransportParity(t *testing.T) {
 				name, organization string
 				principal          apps.Principal
 				status             int
+				guidance           string
 			}{
-				{"allowed", "team", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionSpaceRead}}, http.StatusOK},
-				{"no space grant", "team", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionAppRead}}, http.StatusForbidden},
-				{"cross organization", "other", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionSpaceRead}}, http.StatusForbidden},
-				{"workload", "team", apps.Principal{Workload: apps.WorkloadGrant{Name: "deployer", Organization: "team", Space: "dev", SpaceID: "own-space"}}, http.StatusForbidden},
-				{"anonymous", "team", apps.Principal{}, http.StatusUnauthorized},
+				{"allowed", "team", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionSpaceRead}}, http.StatusOK, ""},
+				{"no space grant", "team", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionAppRead}}, http.StatusForbidden, "this credential requires space:read"},
+				{"cross organization", "other", apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionSpaceRead}}, http.StatusForbidden, `this credential is scoped to organization "team". Use a resource in that organization with space:read`},
+				{"workload", "team", apps.Principal{Workload: apps.WorkloadGrant{Name: "deployer", Organization: "team", Space: "dev", SpaceID: "own-space"}}, http.StatusForbidden, "this workload grant cannot authorize this request. Use a credential with space:read"},
+				{"anonymous", "team", apps.Principal{}, http.StatusUnauthorized, "authentication required"},
 			} {
 				t.Run(kind.name+"/"+test.name, func(t *testing.T) {
 					assert := is.New(t)
@@ -133,6 +134,11 @@ func TestPermissionTransportParity(t *testing.T) {
 					request.Header.Set("Content-Type", "application/json")
 					dispatch.ServeHTTP(response, request)
 					assert.Equal(response.Code, test.status)
+					if test.guidance != "" {
+						var problem appapi.Problem
+						assert.NoErr(json.Unmarshal(response.Body.Bytes(), &problem))
+						assert.True(strings.Contains(problem.Message, test.guidance))
+					}
 					ctx, session := connectTools(t, dispatch)
 					result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: kind.tool, Arguments: map[string]any{"path": map[string]any{"organization": test.organization, "space": "dev"}, "body": body}})
 					assert.NoErr(err)
@@ -140,6 +146,26 @@ func TestPermissionTransportParity(t *testing.T) {
 					assert.Equal(result.Content[0].(*mcp.TextContent).Text, response.Body.String())
 				})
 			}
+		}
+	})
+	t.Run("catalog reports the permission for the selected scope", func(t *testing.T) {
+		dispatch := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			principal := apps.Principal{Login: login, Permissions: []apps.Permission{apps.PermissionOrganizationRead}}
+			authorized.ServeHTTP(writer, request.WithContext(apps.WithPrincipal(request.Context(), principal)))
+		})
+		ctx, session := connectTools(t, dispatch)
+		for _, test := range []struct{ query, args, guidance string }{
+			{"", `{}`, "management:read requires an installation administrator credential"},
+			{"?scope=target&organization=team&cluster=local", `{"query":{"scope":"target","organization":"team","cluster":"local"}}`, "this credential requires cluster:read"},
+		} {
+			response := httptest.NewRecorder()
+			dispatch.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/management/component-catalog"+test.query, nil))
+			assert.Equal(response.Code, http.StatusForbidden)
+			assert.True(strings.Contains(response.Body.String(), test.guidance))
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "GetComponentCatalog", Arguments: json.RawMessage(test.args)})
+			assert.NoErr(err)
+			assert.True(result.IsError)
+			assert.Equal(result.Content[0].(*mcp.TextContent).Text, response.Body.String())
 		}
 	})
 	t.Run("managed Pocket ID authorization", func(t *testing.T) {
@@ -203,6 +229,7 @@ func TestPermissionTransportParity(t *testing.T) {
 				assert.NoErr(err)
 				assert.Equal(result.IsError, test.status >= 400)
 				if test.status >= 400 {
+					assert.True(strings.Contains(response.Body.String(), "this credential requires addon:configure"))
 					assert.Equal(result.Content[0].(*mcp.TextContent).Text, response.Body.String())
 					return
 				}

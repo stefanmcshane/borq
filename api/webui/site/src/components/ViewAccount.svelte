@@ -11,7 +11,10 @@
       z.object({
         id: z.string(),
         name: z.string(),
+        revision: z.number().int().positive(),
         permissions: z.array(z.string()),
+        permissionLimit: z.array(z.string()).optional(),
+        oauthClientId: z.string().optional(),
         createdAt: z.string(),
         expiresAt: z.string().datetime(),
       }),
@@ -22,6 +25,7 @@
     expiresAt: z.string().datetime(),
   });
   let account: z.infer<typeof accountSchema> | undefined;
+  let editing: z.infer<typeof accountSchema>["tokens"][number] | undefined;
   let created: z.infer<typeof tokenSchema> | undefined;
   let busy = false;
   let error = "";
@@ -43,6 +47,13 @@
     "app:read",
   ].filter((permission) => available.includes(permission));
 
+  class AccountRequestError extends Error {
+    readonly status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  }
   async function call(path: string, options: RequestInit = {}) {
     const response = await fetch(path, { ...options, cache: "no-store" });
     if (response.status === 401) {
@@ -53,13 +64,55 @@
       const problem = z
         .object({ message: z.string() })
         .safeParse(await response.json().catch(() => null));
-      throw new Error(
+      throw new AccountRequestError(
+        response.status,
         problem.success
           ? problem.data.message
           : "Unable to complete the request. Try again.",
       );
     }
     return response;
+  }
+  async function savePermissions(event: SubmitEvent) {
+    event.preventDefault();
+    if (!editing || busy || !(event.currentTarget instanceof HTMLFormElement))
+      return;
+    const body = new URLSearchParams();
+    body.set("revision", String(editing.revision));
+    for (const value of new FormData(event.currentTarget).getAll(
+      "permissions",
+    )) {
+      body.append("permissions", String(value));
+    }
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      try {
+        await call(
+          `/api/auth/account/tokens/${encodeURIComponent(editing.id)}/permissions`,
+          {
+            method: "POST",
+            body,
+          },
+        );
+        notice = "Permissions saved. They apply to the next request.";
+      } catch (cause) {
+        if (
+          !(cause instanceof AccountRequestError) ||
+          ![404, 409].includes(cause.status)
+        )
+          throw cause;
+        error = cause.message;
+      }
+      editing = undefined;
+      await refresh();
+    } catch (cause) {
+      error =
+        cause instanceof Error ? cause.message : "Unable to save permissions.";
+    } finally {
+      busy = false;
+    }
   }
   async function refresh() {
     const response = await call("/api/auth/account");
@@ -252,8 +305,8 @@
     <header>
       <h3>Your API tokens</h3>
       <p>
-        Active tokens for your account. Revoke a token to stop its access
-        immediately.
+        Permission changes apply on the token's next request. Revoking a token
+        stops its access immediately.
       </p>
     </header>
     {#if !account.tokens.length}<p class="field-help">
@@ -263,25 +316,91 @@
       <div class="account-token">
         <div>
           <h4>{token.name}</h4>
+          {#if token.oauthClientId}
+            <p class="field-help oauth-client-id">
+              OAuth client <code>{token.oauthClientId}</code>
+            </p>
+          {/if}
           <p class="field-help">Expires {date(token.expiresAt)}</p>
-          <ul
-            class="token-permissions"
-            aria-label={`Permissions for ${token.name}`}
-          >
-            {#each token.permissions as permission}<li class="badge">
-                {describePermission(permission)}
-              </li>{/each}
-          </ul>
+          {#if token.permissions.length}
+            <ul
+              class="token-permissions"
+              aria-label={`Permissions for ${token.name}`}
+            >
+              {#each token.permissions as permission}<li class="badge">
+                  {describePermission(permission)}
+                </li>{/each}
+            </ul>
+          {:else}
+            <p class="field-help">No permissions granted.</p>
+          {/if}
         </div>
-        <button
-          class="btn"
-          data-variant="destructive"
-          type="button"
-          disabled={busy}
-          aria-label={`Revoke ${token.name}`}
-          onclick={() => revoke(token.id)}>Revoke</button
-        >
+        <div class="form-actions">
+          {#if account.canCreate && editing?.id !== token.id}
+            <button
+              class="btn"
+              data-variant="outline"
+              type="button"
+              disabled={busy}
+              aria-label={`Edit permissions for ${token.name}`}
+              onclick={() => {
+                editing = token;
+                error = "";
+                notice = "";
+              }}>Edit permissions</button
+            >
+          {/if}
+          <button
+            class="btn"
+            data-variant="destructive"
+            type="button"
+            disabled={busy}
+            aria-label={`Revoke ${token.name}`}
+            onclick={() => revoke(token.id)}>Revoke</button
+          >
+        </div>
       </div>
+      {#if editing?.id === token.id && account.canCreate}
+        <form
+          class="form-grid"
+          aria-label={`Edit permissions for ${token.name}`}
+          onsubmit={savePermissions}
+        >
+          <RolePermissions
+            available={available.filter(
+              (value) =>
+                !token.permissionLimit || token.permissionLimit.includes(value),
+            )}
+            selected={editing.permissions}
+            friendly
+          />
+          <p class="field-help">Clear all permissions to pause access.</p>
+          {#if token.permissionLimit}
+            <p class="field-help">
+              To grant other permissions, reconnect the client and have it
+              request them.
+            </p>
+          {/if}
+          <div class="form-actions">
+            <button class="btn" type="submit" disabled={busy}
+              >Save permissions</button
+            >
+            <button
+              class="btn"
+              data-variant="outline"
+              type="button"
+              disabled={busy}
+              onclick={() => (editing = undefined)}>Cancel</button
+            >
+          </div>
+        </form>
+      {/if}
     {/each}
   </section>
 {/if}
+
+<style>
+  .oauth-client-id {
+    overflow-wrap: anywhere;
+  }
+</style>

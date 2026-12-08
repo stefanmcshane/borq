@@ -66,7 +66,11 @@ func (auth *authentication) oauthToken(writer http.ResponseWriter, request *http
 	}
 	// Keep issuance within the same capacity check, and reuse durable token
 	// revocation and queued-operation authorization behind the resource-bound handle.
-	token, err := auth.manager.CreateApiToken(ctx, apps.CreateApiTokenInput{Permissions: code.principal.Permissions, ExpiresInSeconds: 3600})
+	clientName := []rune(strings.TrimSpace(code.authorization.client.Name))
+	token, err := auth.manager.CreateApiToken(ctx, apps.CreateApiTokenInput{
+		Name: string(clientName[:min(len(clientName), 100)]), Permissions: code.principal.Permissions,
+		OAuthClientID: code.authorization.client.ID, PermissionLimit: code.authorization.scopes, ExpiresInSeconds: 3600,
+	})
 	if err != nil {
 		auth.oauth.mutex.Unlock()
 		oauthProblem(writer, request, http.StatusBadRequest, "token", "invalid_grant", "Organization access changed. Start sign-in again.")

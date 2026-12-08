@@ -128,7 +128,7 @@ func (manager Manager) validateMemberGrants(ctx context.Context, organization st
 		}
 		switch permission {
 		case PermissionManagementRead, PermissionManagementConfigure, PermissionOrganizationCreate:
-			return ErrForbidden
+			return accessDenied("organization roles cannot delegate the installation permission " + permission)
 		}
 		if permission == "*" {
 			if principal.Admin {
@@ -136,7 +136,7 @@ func (manager Manager) validateMemberGrants(ctx context.Context, organization st
 			}
 			grants, err := manager.OrganizationLoginPermissions(ctx, principal.Login)
 			if err != nil || principal.Login.Organization != organization || !slices.Contains(grants, Permission("*")) || !slices.Contains(principal.Permissions, Permission("*")) {
-				return ErrForbidden
+				return accessDenied("granting every organization permission requires the wildcard (*) grant")
 			}
 			continue
 		}

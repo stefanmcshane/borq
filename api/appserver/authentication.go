@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -68,11 +69,8 @@ func newAuthentication(manager apps.Manager, input NewInput) (*authentication, e
 	if len(value) < 32 || len(value) > 4096 || strings.ContainsAny(value, " \r\n\t") {
 		return nil, errors.New("admin token must contain 32 to 4096 characters without whitespace")
 	}
-	page, err := template.New("login").Parse(loginPage)
+	page, err := template.New("auth").Parse(authPages)
 	if err != nil {
-		return nil, err
-	}
-	if _, err := page.New("logout").Parse(logoutPage); err != nil {
 		return nil, err
 	}
 	oauth, err := newOAuthState()
@@ -286,6 +284,7 @@ func (auth *authentication) routes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /account", auth.account)
 	mux.Handle("GET /api/auth/account", managementApplicationAccess(auth.manager, http.HandlerFunc(auth.accountData)))
+	mux.Handle("POST /api/auth/account/tokens/{token}/permissions", http.NewCrossOriginProtection().Handler(managementApplicationAccess(auth.manager, http.HandlerFunc(auth.updateAccountToken))))
 	mux.Handle("POST /api/auth/account/tokens/{token}/revoke", http.NewCrossOriginProtection().Handler(managementApplicationAccess(auth.manager, http.HandlerFunc(auth.revokeAccountToken))))
 	mux.Handle("POST /account/tokens", http.NewCrossOriginProtection().Handler(managementApplicationAccess(auth.manager, http.HandlerFunc(auth.createAccountToken))))
 }
@@ -316,7 +315,7 @@ func (auth *authentication) loginPage(writer http.ResponseWriter, request *http.
 			selected = name
 		}
 	}
-	_ = auth.page.Execute(writer, struct {
+	_ = auth.page.ExecuteTemplate(writer, "login", struct {
 		Admin                bool
 		Organizations        []string
 		SelectedOrganization string
@@ -357,7 +356,7 @@ func (auth *authentication) logout(writer http.ResponseWriter, request *http.Req
 		// A new document ends the form submission before leaving Borq; account forms keep form-action 'self'.
 		nonce := oidcRandom()
 		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
-		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		writer.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'self'; font-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		_ = auth.page.ExecuteTemplate(writer, "logout", struct{ Nonce, Location string }{nonce, session.logoutURL})
 		return
 	}
@@ -372,8 +371,5 @@ func authProblem(writer http.ResponseWriter, status int, message string) {
 	_ = json.NewEncoder(writer).Encode(map[string]string{"message": message})
 }
 
-const loginPage = `<!doctype html><html lang="en" class="dark" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Sign in · Borq</title><script src="/assets/theme.js"></script><link rel="icon" href="/assets/borq.svg" type="image/svg+xml"><link rel="stylesheet" href="/assets/basecoat.min.css"><link rel="stylesheet" href="/assets/theme.css"><link rel="stylesheet" href="/assets/style.css"></head><body class="auth-page"><main class="auth-content"><a class="workspace-brand" href="/login"><img src="/assets/borq.svg" width="32" height="32" alt=""><span>Borq<span class="workspace-brand-caption">Workspace</span></span></a><section class="card management-panel auth-card"><header><h1>Sign in to Borq</h1><p>{{if .Admin}}Setup and recovery access{{else}}Welcome back to your workspace{{end}}</p></header>
-{{if .Admin}}<p class="field-help">Use the admin token provided by bootstrap to configure organization sign-in or recover access.</p><form class="form-grid" method="post" action="/api/auth/login"><label>Admin token<input class="input" type="password" name="token" autocomplete="off" required maxlength="4096"></label><button class="btn" type="submit">Continue as administrator</button></form><a class="btn" data-variant="link" href="/login">Sign in with your organization</a>
-{{else}}<p class="field-help">Choose your organization to continue with its identity provider.</p>{{if .Organizations}}<form class="form-grid" method="post" action="/api/auth/oidc/login"><label for="organization">Organization</label><select class="select" name="organization" required id="organization">{{if and (gt (len .Organizations) 1) (not .SelectedOrganization)}}<option value="" selected disabled>Choose an organization</option>{{end}}{{range .Organizations}}<option value="{{.}}"{{if eq . $.SelectedOrganization}} selected{{end}}>{{.}}</option>{{end}}</select><button class="btn" type="submit">Continue to sign in</button></form>{{else}}<p class="field-help">No organizations are ready for sign-in. Continue with your admin token, then configure OIDC when you are ready.</p>{{end}}<a class="btn" data-variant="link" href="/login/admin">Sign in with an admin token</a>{{end}}</section><button class="btn" data-variant="ghost" data-theme-toggle type="button">Switch theme</button></main></body></html>`
-
-const logoutPage = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signing out · Borq</title></head><body><main><h1>Signing out</h1><p>You are signed out of Borq. Continue to your identity provider to finish signing out.</p><a href="{{.Location}}" rel="noreferrer">Finish signing out</a><script nonce="{{.Nonce}}">window.location.replace({{.Location}});</script></main></body></html>`
+//go:embed auth_pages.html
+var authPages string

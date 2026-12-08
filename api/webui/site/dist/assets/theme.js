@@ -6,6 +6,8 @@
     const changed = root.dataset.theme !== theme;
     if (changed) root.setAttribute("data-theme-changing", "");
     root.classList.toggle("dark", theme === "dark");
+    if (root.hasAttribute("data-swagger-ui"))
+      root.classList.toggle("dark-mode", theme === "dark");
     root.dataset.theme = theme;
     const label =
       theme === "dark" ? "Switch to light theme" : "Switch to dark theme";

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"html/template"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stefanmcshane/borq/api/appapi"
+	"github.com/stefanmcshane/borq/api/webui"
 	"github.com/stefanmcshane/borq/business/server/apps"
 	"github.com/stefanmcshane/borq/foundations/oidc"
 )
@@ -22,10 +23,9 @@ const oauthDefaultScope = "organization:read cluster:read space:read app:read"
 
 // Like browser sessions, OAuth grants are process-local and revoked on restart.
 type oauthState struct {
-	mutex  sync.Mutex
-	client http.Client
-	// Templates are immutable after construction and shared by concurrent handlers.
-	page    *template.Template
+	mutex   sync.Mutex
+	client  http.Client
+	details map[string]webui.PermissionDetail
 	scopes  []string
 	fetches chan struct{}
 	pending map[[32]byte]oauthAuthorization
@@ -54,7 +54,7 @@ type oauthAccess struct {
 }
 
 func newOAuthState() (*oauthState, error) {
-	page, err := template.New("consent").Parse(oauthConsentPage)
+	details, err := webui.PermissionDetails()
 	if err != nil {
 		return nil, err
 	}
@@ -66,10 +66,13 @@ func newOAuthState() (*oauthState, error) {
 	for _, value := range specification.Components.Schemas["Permission"].Value.Enum {
 		permission := apps.Permission(value.(string))
 		if oauthPermission(permission) {
+			if details[string(permission)].Label == "" {
+				return nil, fmt.Errorf("missing consent label for %s", permission)
+			}
 			scopes = append(scopes, string(permission))
 		}
 	}
-	return &oauthState{client: newOAuthHttpClient(), page: page, scopes: scopes, fetches: make(chan struct{}, 8),
+	return &oauthState{client: newOAuthHttpClient(), details: details, scopes: scopes, fetches: make(chan struct{}, 8),
 		pending: map[[32]byte]oauthAuthorization{}, codes: map[[32]byte]oauthCode{}, tokens: map[[32]byte]oauthAccess{}}, nil
 }
 
