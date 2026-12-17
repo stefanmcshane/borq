@@ -75,6 +75,40 @@ func TestApplyRestoresManagedConfiguration(t *testing.T) {
 	is.Equal(len(valueAt(current.Object, "spec", "template", "spec", "containers").([]any)), 2)
 }
 
+// TestApplyClearsHttpRolloutSettings verifies explicit defaults and null hooks
+// replace the HTTP policy when converting to workers or single-writer workloads.
+func TestApplyClearsHttpRolloutSettings(t *testing.T) {
+	for _, grace := range []int64{30, 60} {
+		t.Run(fmt.Sprint(grace), func(t *testing.T) {
+			assert := is.New(t)
+			desired := deploymentManifest()
+			desired["spec"].(map[string]any)["minReadySeconds"] = int64(0)
+			valueAt(desired, "spec", "template", "spec").(map[string]any)["terminationGracePeriodSeconds"] = grace
+			managedContainer(desired)["lifecycle"] = nil
+			live := defaultResource(desired)
+			live["spec"].(map[string]any)["minReadySeconds"] = int64(5)
+			valueAt(live, "spec", "template", "spec").(map[string]any)["terminationGracePeriodSeconds"] = int64(40)
+			hook := map[string]any{"preStop": map[string]any{"sleep": map[string]any{"seconds": int64(10)}}}
+			managedContainer(live)["lifecycle"] = copyMap(hook)
+			pod := valueAt(live, "spec", "template", "spec").(map[string]any)
+			pod["containers"] = append(pod["containers"].([]any), map[string]any{"name": "injected-sidecar", "image": "proxy:v1", "lifecycle": copyMap(hook)})
+			client, _ := testClient(namespaceManifest(), live)
+			assert.NoErr(client.Apply(t.Context(), []map[string]any{desired}, "target-one"))
+			current, err := client.dynamic.Resource(deploymentResource()).Namespace("shop").Get(t.Context(), "frontend", metav1.GetOptions{})
+			assert.NoErr(err)
+			assert.Equal(integerAt(current.Object, "spec", "minReadySeconds"), int64(0))
+			assert.Equal(integerAt(current.Object, "spec", "template", "spec", "terminationGracePeriodSeconds"), grace)
+			assert.Equal(valueAt(managedContainer(current.Object), "lifecycle"), nil)
+			containers := valueAt(current.Object, "spec", "template", "spec", "containers").([]any)
+			assert.Equal(len(containers), 2)
+			assert.Equal(integerAt(containers[1].(map[string]any), "lifecycle", "preStop", "sleep", "seconds"), int64(10))
+			differences, err := client.Observe(t.Context(), []map[string]any{desired}, "target-one")
+			assert.NoErr(err)
+			assert.Equal(differences[0].Action, "unchanged")
+		})
+	}
+}
+
 // TestApplyRestoresEnvironmentSources reproduces Kubernetes admission rejecting
 // a merged literal or alternate valueFrom source before drift can be repaired.
 func TestApplyRestoresEnvironmentSources(t *testing.T) {

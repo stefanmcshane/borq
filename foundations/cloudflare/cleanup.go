@@ -19,6 +19,8 @@ import (
 type DnsCleanupInput struct {
 	// OwnerID, Namespace and Domain scope the ExternalDNS ownership receipts.
 	OwnerID, Namespace, Domain string
+	// Domains optionally restricts cleanup to exact names and single-label wildcard scopes.
+	Domains []string
 	// Targets contains independently observed installation destinations.
 	Targets []string
 	// Confirm permits deletion only after complete ownership preflight.
@@ -39,6 +41,14 @@ func (client Client) CleanupExternalDns(ctx context.Context, input DnsCleanupInp
 	}
 	if err := client.ValidateZone(ctx, input.Domain); err != nil {
 		return nil, err
+	}
+	for _, domain := range input.Domains {
+		if canonicalName(domain) != domain {
+			return nil, errors.New("DNS cleanup requires canonical domain scopes")
+		}
+		if err := client.ValidateZone(ctx, strings.TrimPrefix(domain, "*.")); err != nil {
+			return nil, err
+		}
 	}
 	records, err := client.list(ctx, url.Values{"name.startswith": {"_borq."}})
 	if err != nil {
@@ -83,7 +93,23 @@ func (client Client) CleanupExternalDns(ctx context.Context, input DnsCleanupInp
 		}
 		kind, name, ok := strings.Cut(strings.TrimPrefix(canonicalName(receipt.Name), "_borq."), "-")
 		name = strings.Replace(name, "_wildcard.", "*.", 1)
-		if !ok || (kind != "a" && kind != "aaaa" && kind != "cname") || (name != input.Domain && !strings.HasSuffix(name, "."+input.Domain)) || !validID(receipt.ID) {
+		if !ok || (kind != "a" && kind != "aaaa" && kind != "cname") || !validID(receipt.ID) {
+			return nil, errors.New("owned ExternalDNS cleanup receipt has an invalid name or identity")
+		}
+		if len(input.Domains) > 0 {
+			if !slices.ContainsFunc(input.Domains, func(domain string) bool {
+				if domain == name {
+					return true
+				}
+				if !strings.HasPrefix(domain, "*.") {
+					return false
+				}
+				prefix, found := strings.CutSuffix(name, domain[1:])
+				return found && prefix != "" && !strings.Contains(prefix, ".")
+			}) {
+				continue
+			}
+		} else if name != input.Domain && !strings.HasSuffix(name, "."+input.Domain) {
 			return nil, errors.New("owned ExternalDNS cleanup receipt has an invalid name or identity")
 		}
 		targets, err := client.list(ctx, url.Values{"name": {name}, "type": {strings.ToUpper(kind)}})
@@ -134,6 +160,14 @@ func (client Client) CleanupExternalDns(ctx context.Context, input DnsCleanupInp
 // CleanupTunnel verifies the stored installation identity before retiring its connector.
 // A deleted tunnel is a successful retry; tunnel creation is never attempted.
 func (client Client) CleanupTunnel(ctx context.Context, tunnel Tunnel, owner, namespace, domain string, confirm bool) error {
+	return client.CleanupTunnelHosts(ctx, tunnel, owner, namespace, []string{"*." + domain}, confirm)
+}
+
+// CleanupTunnelHosts verifies every configured tunnel rule against the installation receipt.
+func (client Client) CleanupTunnelHosts(ctx context.Context, tunnel Tunnel, owner, namespace string, hostnames []string, confirm bool) error {
+	if len(hostnames) == 0 || slices.Contains(hostnames, "") {
+		return errors.New("tunnel cleanup requires explicit hostname scope")
+	}
 	digest := sha256.Sum256([]byte(owner + "/" + namespace + "/" + client.zoneID))
 	if tunnel.Name != "borq-"+hex.EncodeToString(digest[:16]) || !validID(tunnel.AccountID) || !validTunnelID(tunnel.ID) {
 		return errors.New("stored Cloudflare tunnel does not belong to this installation")
@@ -207,7 +241,7 @@ func (client Client) CleanupTunnel(ctx context.Context, tunnel Tunnel, owner, na
 		if route.Hostname == "" && route.Service == "http_status:404" {
 			continue
 		}
-		if route.Hostname != "*."+domain || route.Service != "http://borq-traefik.borq-system.svc.cluster.local:80" {
+		if !slices.Contains(hostnames, route.Hostname) || route.Service != "http://borq-traefik.borq-system.svc.cluster.local:80" {
 			return errors.New("Cloudflare tunnel contains routes outside this installation")
 		}
 	}

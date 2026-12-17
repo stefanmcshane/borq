@@ -13,6 +13,9 @@ metadata:
     {{- toYaml $app.resourceMetadata.annotations | nindent 4 }}
   labels:
     {{- toYaml $app.resourceMetadata.labels | nindent 4 }}
+    {{- if .managedDns }}
+    borq.run/managed-dns: "true"
+    {{- end }}
     app.kubernetes.io/name: {{ $app.name | quote }}
     app.kubernetes.io/managed-by: borq
     borq.run/target-id: {{ $.Values.targetID | quote }}

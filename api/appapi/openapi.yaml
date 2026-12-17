@@ -1337,6 +1337,14 @@ components:
       type: object
       additionalProperties: false
       properties:
+        managementHostname:
+          type: string
+          description: Exact public hostname serving Borq, reserved from application use. May use manually configured DNS outside managedDns.
+        managedDns:
+          type: array
+          description: Named DNS connections and the exact or wildcard names Borq may configure. Omit to preserve installed connections; an empty list disables managed DNS writes.
+          items:
+            $ref: '#/components/schemas/ManagedDnsEntry'
         managementUrl:
           type: string
           readOnly: true
@@ -1345,6 +1353,36 @@ components:
           $ref: '#/components/schemas/ManagementTailscale'
         cloudflare:
           $ref: '#/components/schemas/ManagementCloudflare'
+    ManagedDnsEntry:
+      type: object
+      additionalProperties: false
+      required: [name, provider, zoneId, domains]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+          description: Stable name for this DNS connection.
+        provider:
+          type: string
+          enum: [cloudflare]
+        zoneId:
+          type: string
+          description: Provider zone identifier.
+        credentialsRef:
+          type: string
+          description: Reuse this entry's staged borq-managed-dns-NAME credential Secret. Mutually exclusive with apiToken.
+        apiToken:
+          type: string
+          writeOnly: true
+          description: Provider API token for first connection or rotation. Stored privately; exports contain credentialsRef.
+        domains:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: Exact names or single-label wildcard patterns. '*.example.com' does not include example.com.
     ManagementTailscale:
       type: object
       additionalProperties: false
@@ -1379,8 +1417,7 @@ components:
     ManagementCloudflare:
       type: object
       additionalProperties: false
-      required: [wildcardDomain, zoneId, acmeEmail]
-      description: Manage management public DNS and Let's Encrypt DNS01 certificates through cert-manager's built-in Cloudflare solver. Cloudflare credentials stay in management. Tailscale configures private administration independently.
+      description: Select tunnel or direct exposure. ManagedDns connections supply DNS credentials and names. Legacy wildcardDomain, zoneId and acmeEmail remain readable for existing installations. Cloudflare credentials stay in management.
       properties:
         apiToken:
           type: string
@@ -3315,6 +3352,8 @@ components:
     Problem:
       additionalProperties: false
       properties:
+        domainSetup:
+          $ref: '#/components/schemas/ApplicationDomainStatus'
         message:
           description: A description of the request failure.
           type: string
@@ -3508,7 +3547,7 @@ components:
     ApplicationRoutePolicy:
       type: object
       additionalProperties: false
-      required: [certificateIssuer, domains]
+      required: [certificateIssuer, domains, hosts]
       properties:
         certificateIssuer:
           type: string
@@ -3517,7 +3556,43 @@ components:
           type: array
           items:
             type: string
-          description: Fixed domain suffix choices. A public route must add exactly one DNS label before one of these suffixes.
+          description: Legacy domain suffix suggestions. Submit the full hostname in ingresses[].host.
+        hosts:
+          type: array
+          items:
+            type: string
+          description: Suggested managed exact hostnames and wildcard patterns. Applications always submit an exact full hostname.
+        assessment:
+          $ref: '#/components/schemas/ApplicationDomainStatus'
+    ApplicationDomainStatus:
+      type: object
+      additionalProperties: false
+      required: [hostname, status, managed, message]
+      properties:
+        hostname:
+          type: string
+        status:
+          type: string
+          enum: [ready, pending, setup_required, conflict]
+          x-enum-varnames: [ApplicationDomainReady, ApplicationDomainPending, ApplicationDomainSetupRequired, ApplicationDomainConflict]
+          description: Configuration and setup assessment. Pending does not assert verified DNS or HTTPS readiness.
+        managed:
+          type: boolean
+          description: Whether Borq can configure this hostname through a managed DNS connection.
+        message:
+          type: string
+        target:
+          type: string
+          description: Observed public destination for a DNS record, when available.
+        recordType:
+          type: string
+          description: DNS record type for target, when available.
+        verificationName:
+          type: string
+          description: DNS TXT record name required to prove this space controls an externally managed hostname.
+        verificationValue:
+          type: string
+          description: DNS TXT value bound to this organization, space and hostname. Add it at verificationName before planning the public route.
     Space:
       additionalProperties: false
       properties:
@@ -4348,7 +4423,7 @@ paths:
       security:
       - SpaceRead: []
       tags: [Applications]
-      summary: Read the space's pinned issuer and permitted public route suffixes
+      summary: Read domain suggestions or check setup for a full application hostname
       parameters:
       - $ref: '#/components/parameters/OrganizationPath'
       - $ref: '#/components/parameters/SpacePath'
@@ -4357,13 +4432,18 @@ paths:
         description: Application name used to evaluate certificate solver label constraints.
         schema:
           type: string
+      - name: hostname
+        in: query
+        description: Exact full hostname to assess. Returns managed DNS coverage and manual setup guidance without changing resources; pending does not imply verified DNS or TLS readiness.
+        schema:
+          type: string
       responses:
         "403":
           $ref: '#/components/responses/Forbidden'
         "401":
           $ref: '#/components/responses/Unauthenticated'
         '200':
-          description: Permitted public route choices from the pinned ClusterIssuer.
+          description: Domain suggestions and an optional hostname assessment.
           content:
             application/json:
               schema:

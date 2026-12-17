@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/stefanmcshane/borq/business/server/platform"
@@ -23,10 +24,7 @@ func (manager Manager) GetManagementConfiguration(ctx context.Context) (Manageme
 			configuration.BorqPublicURL = "https://" + host
 		}
 	}
-	if settings.Network.Tailscale != nil || settings.Network.Cloudflare != nil {
-		network := settings.Network
-		configuration.Network = &network
-	}
+	configuration.Network = publicManagementNetwork(settings.Network)
 	overrides, _, err := loadDocument[map[string]platform.ComponentOverride](ctx, manager.database, "management-components", "shared")
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return ManagementConfiguration{}, err
@@ -169,7 +167,23 @@ func (manager Manager) putComponentOverrides(ctx context.Context, overrides map[
 	return manager.database.Commit(ctx, []sqlite.Write{write})
 }
 
-// GetPlatformSettings returns current safe component overrides for lifecycle workers.
+func publicManagementNetwork(network platform.NetworkSettings) *platform.NetworkSettings {
+	if network.Tailscale == nil && network.Cloudflare == nil {
+		return nil
+	}
+	if network.Cloudflare != nil {
+		cloudflare := *network.Cloudflare
+		cloudflare.ApiToken = ""
+		network.Cloudflare = &cloudflare
+	}
+	network.ManagedDns = slices.Clone(network.ManagedDns)
+	for index := range network.ManagedDns {
+		network.ManagedDns[index].ApiToken = ""
+	}
+	return &network
+}
+
+// GetPlatformSettings returns configured component and network settings for lifecycle workers.
 func (manager Manager) GetPlatformSettings(ctx context.Context) (platform.Settings, error) {
 	settings := manager.runtime.platformSettings
 	configured, _, err := loadDocument[managementNetworkConfiguration](ctx, manager.database, "management-network-settings", "shared")

@@ -14,6 +14,11 @@ import (
 
 // NetworkSettings contains public provider configuration; credentials remain Kubernetes Secrets.
 type NetworkSettings struct {
+	// ManagementHostname is the exact public hostname reserved for the Borq server.
+	ManagementHostname string `json:"managementHostname,omitempty"`
+	// ManagedDns lists DNS connections. omitzero preserves an explicit empty list
+	// while omitting nil, so persistence cannot restore legacy DNS authority.
+	ManagedDns []ManagedDnsEntry `json:"managedDns,omitzero"`
 	// Tailscale is optional: nil omits private networking, while an empty object enables its defaults.
 	Tailscale *TailscaleSettings `json:"tailscale,omitempty"`
 	// Cloudflare is optional: nil omits management public DNS and ACME.
@@ -95,6 +100,22 @@ type NetworkState struct {
 
 // NormalizeNetworkSettings copies present providers before filling defaults and validating them.
 func NormalizeNetworkSettings(settings NetworkSettings, clusterName string) (NetworkSettings, error) {
+	settings.ManagementHostname = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(settings.ManagementHostname)), ".")
+	if settings.ManagedDns != nil {
+		entries := make([]ManagedDnsEntry, len(settings.ManagedDns))
+		for index, entry := range settings.ManagedDns {
+			entry.ZoneID = strings.ToLower(strings.TrimSpace(entry.ZoneID))
+			entry.Domains = append([]string{}, entry.Domains...)
+			for domainIndex, domain := range entry.Domains {
+				entry.Domains[domainIndex] = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+			}
+			entries[index] = entry
+		}
+		settings.ManagedDns = entries
+	}
+	if settings.Cloudflare == nil && (settings.ManagementHostname != "" || len(settings.ManagedDns) > 0) {
+		settings.Cloudflare = &CloudflareSettings{Exposure: "direct"}
+	}
 	if settings.Tailscale != nil {
 		tailscale := *settings.Tailscale
 		settings.Tailscale = &tailscale
@@ -148,6 +169,7 @@ func ValidateNetworkSettings(settings NetworkSettings) error {
 	if settings.Cloudflare != nil {
 		cloudflare := *settings.Cloudflare
 		cloudflare.WildcardDomain = strings.TrimPrefix(cloudflare.WildcardDomain, "*.")
+		legacy := settings.ManagedDns == nil && settings.ManagementHostname == ""
 		mode := cloudflare.ExposureMode()
 		if mode != "tunnel" && mode != "direct" {
 			return fmt.Errorf("network Cloudflare exposure must be tunnel or direct")
@@ -166,16 +188,19 @@ func ValidateNetworkSettings(settings NetworkSettings) error {
 		if cloudflare.Tunnel != nil && cloudflare.Tunnel.Enabled && (strings.TrimSpace(cloudflare.Tunnel.Image) == "" || strings.ContainsAny(cloudflare.Tunnel.Image, " \t\r\n")) {
 			return fmt.Errorf("network Cloudflare tunnel image is required")
 		}
-		if len(validation.IsDNS1123Subdomain(cloudflare.WildcardDomain)) != 0 || !strings.Contains(cloudflare.WildcardDomain, ".") || net.ParseIP(cloudflare.WildcardDomain) != nil || strings.HasSuffix(cloudflare.WildcardDomain, ".localhost") {
+		if (legacy || cloudflare.WildcardDomain != "") && (len(validation.IsDNS1123Subdomain(cloudflare.WildcardDomain)) != 0 || !strings.Contains(cloudflare.WildcardDomain, ".") || net.ParseIP(cloudflare.WildcardDomain) != nil || strings.HasSuffix(cloudflare.WildcardDomain, ".localhost")) {
 			return fmt.Errorf("network domain must be a public DNS zone name")
 		}
-		if !regexp.MustCompile(`^[a-fA-F0-9]{32}$`).MatchString(cloudflare.ZoneID) {
+		if (legacy || cloudflare.ZoneID != "") && !regexp.MustCompile(`^[a-fA-F0-9]{32}$`).MatchString(cloudflare.ZoneID) {
 			return fmt.Errorf("network Cloudflare zone ID must contain 32 hexadecimal characters")
 		}
 		address, err := mail.ParseAddress(cloudflare.AcmeEmail)
-		if err != nil || address.Address != cloudflare.AcmeEmail || address.Name != "" {
+		if (legacy || cloudflare.AcmeEmail != "") && (err != nil || address.Address != cloudflare.AcmeEmail || address.Name != "") {
 			return fmt.Errorf("network ACME email must be a plain email address")
 		}
+	}
+	if err := validateManagedDnsSettings(settings); err != nil {
+		return err
 	}
 	if settings.Tailscale != nil {
 		tailscale := *settings.Tailscale

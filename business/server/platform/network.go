@@ -63,12 +63,18 @@ func ReconcileManagementNetwork(ctx context.Context, input ManagementInput) (Net
 	}
 	if settings.Network.Cloudflare != nil {
 		reportManagementNetworkProgress(ctx, input, "configuring Cloudflare DNS and the public management route")
-		credentials, err := readNetworkBootstrapCredentials(ctx, client, settings)
-		if err != nil {
-			return NetworkState{}, err
-		}
-		if err := reconcileManagementCloudflare(ctx, client, *settings.Network.Cloudflare, credentials.Data["cloudflareApiToken"]); err != nil {
-			return NetworkState{}, err
+		if settings.Network.ManagedDns != nil || settings.Network.ManagementHostname != "" {
+			if err := reconcileManagedDnsIssuer(ctx, client, settings); err != nil {
+				return NetworkState{}, err
+			}
+		} else {
+			credentials, err := readNetworkBootstrapCredentials(ctx, client, settings)
+			if err != nil {
+				return NetworkState{}, err
+			}
+			if err := reconcileManagementCloudflare(ctx, client, *settings.Network.Cloudflare, credentials.Data["cloudflareApiToken"]); err != nil {
+				return NetworkState{}, err
+			}
 		}
 		if err := retireBorqDns01(ctx, client, settings); err != nil {
 			return NetworkState{}, err
@@ -241,7 +247,7 @@ func ensureNetworkIngress(ctx context.Context, client ctrlclient.Client, setting
 }
 
 func componentValuesUpgrade(definition component, inspection helm.ReleaseInspection, desired map[string]any) (bool, error) {
-	if definition.Name != "tailscale-operator" && definition.Name != "external-dns" && definition.Name != "traefik" && definition.Name != "alloy" || inspection.State.Status == "absent" {
+	if definition.Name != "tailscale-operator" && !isExternalDnsComponent(definition) && definition.Name != "traefik" && definition.Name != "cert-manager" && definition.Name != "alloy" || inspection.State.Status == "absent" {
 		return false, nil
 	}
 	// Networking and collection settings take effect on bootstrap retries. Chart version
@@ -280,7 +286,7 @@ func readNetworkBootstrapCredentials(ctx context.Context, client ctrlclient.Clie
 	if settings.Network.Tailscale != nil {
 		keys = append(keys, "tailscaleClientId", "tailscaleClientSecret")
 	}
-	if settings.Network.Cloudflare != nil {
+	if settings.Network.Cloudflare != nil && settings.Network.Cloudflare.ZoneID != "" && settings.Network.ManagedDns == nil {
 		keys = append(keys, "cloudflareApiToken")
 	}
 	for _, key := range keys {
@@ -292,16 +298,26 @@ func readNetworkBootstrapCredentials(ctx context.Context, client ctrlclient.Clie
 }
 
 func (input componentRun) prepareNetworkComponent(ctx context.Context, definition component) error {
-	if definition.Name != "tailscale-operator" && definition.Name != "external-dns" {
+	if definition.Name != "tailscale-operator" && !isExternalDnsComponent(definition) {
 		return nil
 	}
 	client, err := networkClient(input.connection)
 	if err != nil {
 		return err
 	}
-	if definition.Name == "external-dns" {
-		if _, err := readNetworkBootstrapCredentials(ctx, client, input.values.Settings); err != nil {
-			return err
+	if isExternalDnsComponent(definition) {
+		if definition.Name == "external-dns" {
+			if _, err := readNetworkBootstrapCredentials(ctx, client, input.values.Settings); err != nil {
+				return err
+			}
+		} else {
+			for _, entry := range input.values.Network.ManagedDns {
+				if definition.Name == "external-dns-"+entry.Name {
+					if _, err := readManagedDnsCredential(ctx, client, input.values.Namespace, entry); err != nil {
+						return err
+					}
+				}
+			}
 		}
 		return EnsureNetworkDnsEndpoint(ctx, input.connection)
 	}
@@ -345,8 +361,13 @@ func networkOwnerID(ctx context.Context, connection kubernetes.Connection) (stri
 
 func refreshNetworkControllerCredentials(ctx context.Context, connection kubernetes.Connection, definition component, settings Settings) error {
 	namespace, secretName, deploymentName := SystemNamespace, "operator-oauth", "operator"
-	if definition.Name == "external-dns" {
-		namespace, secretName, deploymentName = settings.Namespace, "borq-network-credentials", "external-dns"
+	if isExternalDnsComponent(definition) {
+		namespace, secretName, deploymentName = settings.Namespace, "borq-network-credentials", definition.Name
+		for _, entry := range settings.Network.ManagedDns {
+			if definition.Name == "external-dns-"+entry.Name {
+				secretName = entry.CredentialsRef
+			}
+		}
 	}
 	client, err := networkClient(connection)
 	if err != nil {

@@ -3,18 +3,18 @@ package platform
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/stefanmcshane/borq/foundations/cloudflare"
 	"github.com/stefanmcshane/borq/foundations/kubernetes"
 	"github.com/stefanmcshane/borq/foundations/logger"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func CheckManagementDnsOwnership(ctx context.Context, input ManagementInput) error {
-	if input.Settings.Network.Cloudflare == nil {
+	if len(input.Settings.Network.ManagedDnsEntries()) == 0 {
 		return nil
 	}
 	settings, err := normalizeSettings(input.Settings)
@@ -34,7 +34,7 @@ func CheckManagementDnsOwnership(ctx context.Context, input ManagementInput) err
 	if err := client.List(ctx, &endpoints, ctrlclient.InNamespace(settings.Namespace), ctrlclient.MatchingLabels{"app.kubernetes.io/managed-by": "borq", "borq.run/network-dns": "true"}); err != nil {
 		return fmt.Errorf("read managed DNS endpoints for ownership check: %w", err)
 	}
-	var records []cloudflare.DnsOwnershipRecord
+	records := map[string][]cloudflare.DnsOwnershipRecord{}
 	for _, endpoint := range endpoints.Items {
 		entries, _, err := unstructured.NestedSlice(endpoint.Object, "spec", "endpoints")
 		if err != nil {
@@ -53,25 +53,38 @@ func CheckManagementDnsOwnership(ctx context.Context, input ManagementInput) err
 			if err != nil {
 				return fmt.Errorf("read DNS endpoint %s record type: %w", endpoint.GetName(), err)
 			}
-			if hostname == settings.Network.Cloudflare.WildcardDomain || strings.HasSuffix(hostname, "."+settings.Network.Cloudflare.WildcardDomain) {
-				records = append(records, cloudflare.DnsOwnershipRecord{Hostname: hostname, RecordType: kind})
+			if entry, found := settings.Network.ManagedDnsForHost(hostname); found {
+				records[entry.Name] = append(records[entry.Name], cloudflare.DnsOwnershipRecord{Hostname: hostname, RecordType: kind})
 			}
 		}
 	}
 	if len(records) == 0 {
 		return nil
 	}
-	credentials, err := readNetworkBootstrapCredentials(ctx, client, settings)
-	if err != nil {
-		return err
-	}
 	owner, err := networkOwnerID(ctx, connection)
 	if err != nil {
 		return err
 	}
-	api, err := cloudflare.New(cloudflare.Config{ZoneID: settings.Network.Cloudflare.ZoneID, ApiToken: string(credentials.Data["cloudflareApiToken"])})
-	if err != nil {
-		return fmt.Errorf("configure Cloudflare DNS ownership check")
+	for _, entry := range settings.Network.ManagedDnsEntries() {
+		if len(records[entry.Name]) == 0 {
+			continue
+		}
+		var credentials corev1.Secret
+		if settings.Network.ManagedDns == nil {
+			credentials, err = readNetworkBootstrapCredentials(ctx, client, settings)
+		} else {
+			credentials, err = readManagedDnsCredential(ctx, client, settings.Namespace, entry)
+		}
+		if err != nil {
+			return err
+		}
+		api, err := cloudflare.New(cloudflare.Config{ZoneID: entry.ZoneID, ApiToken: string(credentials.Data["cloudflareApiToken"])})
+		if err != nil {
+			return fmt.Errorf("configure Cloudflare DNS ownership check")
+		}
+		if err := api.CheckExternalDnsOwnership(ctx, cloudflare.DnsOwnershipInput{OwnerID: owner, Records: records[entry.Name]}); err != nil {
+			return err
+		}
 	}
-	return api.CheckExternalDnsOwnership(ctx, cloudflare.DnsOwnershipInput{OwnerID: owner, Records: records})
+	return nil
 }

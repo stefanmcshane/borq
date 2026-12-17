@@ -153,6 +153,8 @@ func (manager Manager) clusterPlatformSettings(ctx context.Context, cluster Clus
 	}
 	// Management DNS credentials and issuer scope never become remote defaults.
 	settings.Network.Cloudflare = nil
+	settings.Network.ManagedDns = nil
+	settings.Network.ManagementHostname = ""
 	if cluster.Tailscale == nil {
 		settings.Network.Tailscale = nil
 		return settings, false, nil

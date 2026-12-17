@@ -35,6 +35,7 @@ type networkDnsObservation struct {
 	routes   []gatewayv1.HTTPRoute
 	gateways []gatewayv1.Gateway
 	tunnel   bool
+	local    bool
 	err      error
 }
 
@@ -90,7 +91,7 @@ func (manager Manager) networkDnsClaims(ctx context.Context) ([]networkDnsClaim,
 	if err != nil {
 		return nil, err
 	}
-	if settings.Network.Cloudflare == nil {
+	if len(settings.Network.ManagedDnsEntries()) == 0 {
 		return nil, nil
 	}
 	spaces, err := manager.database.List(ctx, "space")
@@ -98,12 +99,14 @@ func (manager Manager) networkDnsClaims(ctx context.Context) ([]networkDnsClaim,
 		return nil, err
 	}
 	claims := map[string]networkDnsClaim{}
-	domain := settings.Network.Cloudflare.WildcardDomain
 	if host := platform.ManagementPublicHostname(settings); host != "" {
-		claim := networkDnsClaim{source: "management/" + settings.ClusterName, host: host,
-			namespace: manager.networkDnsNamespace(), management: true,
-			cluster: Cluster{KubeconfigPath: manager.runtime.managementKubeconfigPath}, routes: []networkDnsRoute{{name: "borq-management-public"}}}
-		claims[claim.name()] = claim
+		_, managed := settings.Network.ManagedDnsForHost(host)
+		if managed {
+			claim := networkDnsClaim{source: "management/" + settings.ClusterName, host: host,
+				namespace: manager.networkDnsNamespace(), management: true,
+				cluster: Cluster{KubeconfigPath: manager.runtime.managementKubeconfigPath}, routes: []networkDnsRoute{{name: "borq-management-public"}}}
+			claims[claim.name()] = claim
+		}
 	}
 	for _, record := range spaces {
 		var stored spaceRecord
@@ -113,7 +116,7 @@ func (manager Manager) networkDnsClaims(ctx context.Context) ([]networkDnsClaim,
 		space := stored.Space
 		for _, application := range space.Configuration.Apps {
 			for _, ingress := range application.Ingresses {
-				if !networkDnsPublicHost(ingress.Host, domain) {
+				if _, managed := settings.Network.ManagedDnsForHost(ingress.Host); !managed {
 					continue
 				}
 				cluster, _, err := loadDocument[Cluster](ctx, manager.database, "cluster", space.Organization+"/"+space.Cluster)
@@ -137,11 +140,14 @@ func (manager Manager) networkDnsClaims(ctx context.Context) ([]networkDnsClaim,
 			return nil, fmt.Errorf("read DNS Pocket ID inventory: %w", err)
 		}
 		address, err := url.Parse(provider.Status.IssuerURL)
-		if err != nil || address.Scheme != "https" || !networkDnsPublicHost(address.Hostname(), domain) {
+		if err != nil || address.Scheme != "https" {
 			continue
 		}
-		if !networkDnsManagementHost(address.Hostname(), domain) {
-			return nil, fmt.Errorf("Pocket ID hostname %s is outside management DNS wildcard %s; existing DNS records are preserved", address.Hostname(), domain)
+		if _, managed := settings.Network.ManagedDnsForHost(address.Hostname()); !managed {
+			continue
+		}
+		if settings.Network.ManagedDns == nil && !networkDnsManagementHost(address.Hostname(), settings.Network.Cloudflare.WildcardDomain) {
+			return nil, fmt.Errorf("Pocket ID hostname %s is outside management DNS wildcard %s; existing DNS records are preserved", address.Hostname(), settings.Network.Cloudflare.WildcardDomain)
 		}
 		claim := networkDnsClaim{source: "pocketid/" + provider.OrganizationID, host: address.Hostname(), namespace: manager.networkDnsNamespace(),
 			pocketID: provider.ID, cluster: Cluster{KubeconfigPath: manager.runtime.managementKubeconfigPath}, routes: []networkDnsRoute{{name: "pocketid-" + provider.ID}}}
@@ -194,7 +200,7 @@ func (manager Manager) reconcileNetworkDns(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if configured.Network.Cloudflare == nil {
+	if len(configured.Network.ManagedDnsEntries()) == 0 {
 		return nil
 	}
 	claims, err := manager.networkDnsClaims(ctx)
@@ -266,7 +272,7 @@ func (manager Manager) reconcileNetworkDns(ctx context.Context) error {
 				continue
 			}
 			endpoints, err = networkDnsTunnelEndpoints(claim, observation.routes, observation.gateways, tunnelTarget)
-		} else if management && settings.DirectTarget != "" {
+		} else if (management || observation.local) && settings.DirectTarget != "" {
 			endpoints, err = networkDnsRouteEndpoints(claim, observation.routes, observation.gateways, settings.DirectTarget)
 		} else {
 			endpoints, err = networkDnsLiveEndpoints(claim, observation.routes, observation.gateways)
@@ -320,11 +326,13 @@ func networkDnsClient(cluster Cluster) (ctrlclient.Client, error) {
 
 func (manager Manager) networkDnsObserve(ctx context.Context, claim networkDnsClaim) networkDnsObservation {
 	tunnel := false
+	local := claim.management || claim.pocketID != ""
 	if claim.spaceID != "" {
 		if err := manager.validateApplicationRoutes(ctx, claim.space, claim.space.Configuration); err != nil {
 			return networkDnsObservation{err: fmt.Errorf("validate accepted DNS routes: %w", err)}
 		}
-		local, err := manager.applicationOnManagementCluster(ctx, claim.cluster)
+		var err error
+		local, err = manager.applicationOnManagementCluster(ctx, claim.cluster)
 		if err != nil {
 			return networkDnsObservation{err: fmt.Errorf("read DNS cluster identity: %w", err)}
 		}
@@ -344,7 +352,7 @@ func (manager Manager) networkDnsObserve(ctx context.Context, claim networkDnsCl
 	}
 	var gateways gatewayv1.GatewayList
 	err = client.List(ctx, &gateways, ctrlclient.InNamespace(claim.namespace))
-	return networkDnsObservation{routes: routes.Items, gateways: gateways.Items, tunnel: tunnel, err: err}
+	return networkDnsObservation{routes: routes.Items, gateways: gateways.Items, tunnel: tunnel, local: local, err: err}
 }
 
 func networkDnsLiveEndpoints(claim networkDnsClaim, routes []gatewayv1.HTTPRoute, gateways []gatewayv1.Gateway) ([]any, error) {

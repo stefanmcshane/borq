@@ -46,6 +46,8 @@ type PocketIdInput struct {
 	IssuerURL string
 	// Tunnel uses cluster-local HTTP behind cloudflared while retaining the public HTTPS issuer URL.
 	Tunnel bool
+	// ManagedDns selects the native DNS01 solver for this exact hostname.
+	ManagedDns bool
 	// StorageClass selects local persistent storage; empty uses the cluster default.
 	StorageClass string
 	// EncryptionKey protects the Pocket ID database and must never be regenerated on retry.
@@ -239,9 +241,13 @@ func checkPublicRouteConflicts(ctx context.Context, client ctrlclient.Client, na
 func pocketIdCertificate(input PocketIdInput, hostname string) *certmanagerv1.Certificate {
 	metadata := pocketIdMetadata(input)
 	metadata.Name += "-tls"
+	secretLabels := maps.Clone(metadata.Labels)
+	if input.ManagedDns {
+		metadata.Labels["borq.run/managed-dns"] = "true"
+	}
 	return &certmanagerv1.Certificate{ObjectMeta: metadata, Spec: certmanagerv1.CertificateSpec{
 		SecretName: metadata.Name, DNSNames: []string{hostname}, IssuerRef: cmmeta.ObjectReference{Name: input.ClusterIssuer, Kind: "ClusterIssuer"},
-		SecretTemplate: &certmanagerv1.CertificateSecretTemplate{Labels: metadata.Labels, Annotations: metadata.Annotations}, // cert-manager represents an optional Secret template with a pointer.
+		SecretTemplate: &certmanagerv1.CertificateSecretTemplate{Labels: secretLabels, Annotations: metadata.Annotations}, // cert-manager represents an optional Secret template with a pointer.
 	}}
 }
 

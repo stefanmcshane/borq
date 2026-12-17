@@ -68,3 +68,19 @@ func TestNetworkRetiredDns01IssuerReferences(t *testing.T) {
 		}
 	}
 }
+
+// TestNetworkRetiredDns01ManagedMigration preserves retained certificate renewal
+// instead of replacing its issuer with an empty or differently scoped DNS solver.
+func TestNetworkRetiredDns01ManagedMigration(t *testing.T) {
+	assert := is.New(t)
+	issuer := managementCloudflareIssuer(CloudflareSettings{WildcardDomain: "example.com", AcmeEmail: "admin@example.com"})
+	issuer.Name = "letsencrypt"
+	issuer.Spec.ACME.Solvers[0].DNS01 = &acmev1.ACMEChallengeSolverDNS01{Webhook: &acmev1.ACMEIssuerDNS01ProviderWebhook{GroupName: "dns01.borq.io", SolverName: "borq"}}
+	certificate := &certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Namespace: ManagementNamespace, Name: "existing-public"}, Spec: certmanagerv1.CertificateSpec{IssuerRef: cmmeta.ObjectReference{Kind: "ClusterIssuer", Name: issuer.Name}}}
+	client := fake.NewClientBuilder().WithScheme(kubernetes.NewScheme()).WithObjects(issuer, certificate).Build()
+	err := retireBorqDns01(t.Context(), client, Settings{Namespace: ManagementNamespace, Network: managedDnsTestSettings()})
+	assert.True(err != nil && strings.Contains(err.Error(), "migrate those Certificates"))
+	var current certmanagerv1.ClusterIssuer
+	assert.NoErr(client.Get(t.Context(), ctrlclient.ObjectKey{Name: issuer.Name}, &current))
+	assert.Equal(current.Spec, issuer.Spec)
+}

@@ -112,6 +112,35 @@ func TestPocketIdCertificateIssuerSelection(t *testing.T) {
 	is.Equal(selection.Default, "")
 }
 
+// TestPocketIdManagedDnsIssuerDefault recognizes only the owned generated
+// multi-domain issuer, preserving a useful default without trusting arbitrary solvers.
+func TestPocketIdManagedDnsIssuerDefault(t *testing.T) {
+	for name, test := range map[string]struct {
+		change   func(*certmanagerv1.ClusterIssuer)
+		selected bool
+	}{
+		"generated issuer":          {func(*certmanagerv1.ClusterIssuer) {}, true},
+		"foreign ownership":         {func(issuer *certmanagerv1.ClusterIssuer) { issuer.Labels = nil }, false},
+		"another account key":       {func(issuer *certmanagerv1.ClusterIssuer) { issuer.Spec.ACME.PrivateKey.Name = "other-account" }, false},
+		"unrestricted DNS selector": {func(issuer *certmanagerv1.ClusterIssuer) { issuer.Spec.ACME.Solvers[0].Selector.MatchLabels = nil }, false},
+		"foreign HTTP01 parent": {func(issuer *certmanagerv1.ClusterIssuer) {
+			issuer.Spec.ACME.Solvers[2].HTTP01.GatewayHTTPRoute.ParentRefs[0].Name = "foreign"
+		}, false},
+		"foreign credential": {func(issuer *certmanagerv1.ClusterIssuer) {
+			issuer.Spec.ACME.Solvers[0].DNS01.Cloudflare.APIToken.Name = "other-credential"
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert := is.New(t)
+			issuer := managedDnsIssuer(managedDnsTestSettings())
+			issuer.Status.Conditions = []certmanagerv1.IssuerCondition{{Type: certmanagerv1.IssuerConditionReady, Status: cmmeta.ConditionTrue}}
+			test.change(issuer)
+			selection := pocketIdCertificateIssuers([]certmanagerv1.ClusterIssuer{*issuer})
+			assert.Equal(selection.Default != "", test.selected)
+		})
+	}
+}
+
 // TestDiscoverPocketIdCertificateIssuers owns the read-only API boundary and
 // missing-resource errors, without fabricating any controller reconciliation.
 func TestDiscoverPocketIdCertificateIssuers(t *testing.T) {

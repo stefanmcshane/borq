@@ -25,10 +25,7 @@ func (manager Manager) safeManagementNetwork(ctx context.Context) (*platform.Net
 	if err != nil {
 		return nil, err
 	}
-	if settings.Network.Cloudflare == nil && settings.Network.Tailscale == nil {
-		return nil, nil
-	}
-	return &settings.Network, nil
+	return publicManagementNetwork(settings.Network), nil
 }
 
 func (manager Manager) applyManagementNetworkConfiguration(ctx context.Context, configuration ManagementConfiguration) error {
@@ -37,6 +34,13 @@ func (manager Manager) applyManagementNetworkConfiguration(ctx context.Context, 
 	settings, err := manager.GetPlatformSettings(ctx)
 	if err != nil {
 		return err
+	}
+	if configuration.Network != nil && configuration.Network.ManagementHostname != "" {
+		origin := "https://" + strings.ToLower(strings.TrimSuffix(strings.TrimSpace(configuration.Network.ManagementHostname), "."))
+		if configuration.BorqPublicURL != "" && strings.TrimRight(configuration.BorqPublicURL, "/") != origin {
+			return fmt.Errorf("%w: network.managementHostname and borqPublicUrl must identify the same hostname", ErrInvalid)
+		}
+		configuration.BorqPublicURL = origin
 	}
 	// Existing installations already chose their address under the legacy naming
 	// rule. Retain that address; fresh installations have no configured provider.
@@ -89,7 +93,14 @@ func (manager Manager) applyManagementNetworkConfiguration(ctx context.Context, 
 		}
 		settings.BorqPublicURL = strings.TrimRight(strings.TrimSpace(configuration.BorqPublicURL), "/")
 	}
+	previousNetwork := settings.Network
 	if configuration.Network != nil {
+		if configuration.Network.ManagementHostname != "" {
+			settings.Network.ManagementHostname = configuration.Network.ManagementHostname
+		}
+		if configuration.Network.ManagedDns != nil {
+			settings.Network.ManagedDns = configuration.Network.ManagedDns
+		}
 		if configuration.Network.Tailscale != nil {
 			settings.Network.Tailscale = configuration.Network.Tailscale
 		}
@@ -102,11 +113,22 @@ func (manager Manager) applyManagementNetworkConfiguration(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	if configuration.Network != nil && configuration.Network.ManagedDns != nil {
+		if err := validateManagedDnsTransition(previousNetwork, settings.Network); err != nil {
+			return err
+		}
+	}
 	if settings.Network.Cloudflare != nil {
+		if settings.BorqPublicURL == "" && settings.Network.ManagementHostname != "" {
+			settings.BorqPublicURL = "https://" + settings.Network.ManagementHostname
+		}
 		address, err := url.Parse(settings.BorqPublicURL)
 		if err != nil || address.Scheme != "https" || address.User != nil || address.Port() != "" || address.Path != "" || address.RawQuery != "" || address.Fragment != "" ||
-			!networkDnsManagementHost(address.Hostname(), settings.Network.Cloudflare.WildcardDomain) {
+			(settings.Network.ManagedDns == nil && settings.Network.ManagementHostname == "" && !networkDnsManagementHost(address.Hostname(), settings.Network.Cloudflare.WildcardDomain)) {
 			return fmt.Errorf("%w: specify borqPublicUrl as an HTTPS origin within the configured Cloudflare domain", ErrInvalid)
+		}
+		if settings.Network.ManagementHostname != "" && address.Hostname() != settings.Network.ManagementHostname {
+			return fmt.Errorf("%w: network.managementHostname and borqPublicUrl must identify the same hostname", ErrInvalid)
 		}
 	}
 	client, namespace, err := manager.managementInputClient()
@@ -152,7 +174,7 @@ func (manager Manager) applyManagementNetworkConfiguration(ctx context.Context, 
 		}
 		provider.ClientID, provider.ClientSecret, provider.CredentialsRef = "", "", name
 	}
-	if provider := settings.Network.Cloudflare; provider != nil {
+	if provider := settings.Network.Cloudflare; provider != nil && settings.Network.ManagedDns == nil && provider.ZoneID != "" {
 		if provider.CredentialsRef != "" && provider.ApiToken != "" {
 			return fmt.Errorf("%w: supply Cloudflare apiToken or credentialsRef, not both", ErrInvalid)
 		}
@@ -166,6 +188,20 @@ func (manager Manager) applyManagementNetworkConfiguration(ctx context.Context, 
 			return fmt.Errorf("%w: Cloudflare requires an explicit apiToken on its first apply", ErrInvalid)
 		}
 		provider.ApiToken, provider.CredentialsRef = "", name
+	}
+	managedCredentials, err := manager.prepareManagedDnsCredentials(ctx, &settings.Network)
+	if err != nil {
+		return err
+	}
+	for _, credential := range managedCredentials {
+		if credential.create {
+			_, err = client.CoreV1().Secrets(namespace).Create(ctx, credential.secret, metav1.CreateOptions{})
+		} else {
+			_, err = client.CoreV1().Secrets(namespace).Update(ctx, credential.secret, metav1.UpdateOptions{})
+		}
+		if err != nil {
+			return errors.New("could not store managed DNS credentials")
+		}
 	}
 	if settings.Network.Tailscale != nil || settings.Network.Cloudflare != nil {
 		if create {

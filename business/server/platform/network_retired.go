@@ -39,6 +39,9 @@ func retireBorqDns01(ctx context.Context, client ctrlclient.Client, settings Set
 				used = used || certificate.Spec.IssuerRef.Kind == "ClusterIssuer" && certificate.Spec.IssuerRef.Name == issuer.Name
 			}
 			if used {
+				if settings.Network.ManagedDns != nil || settings.Network.ManagementHostname != "" {
+					return fmt.Errorf("issuer %s still has Certificates using the retired Borq DNS01 webhook; migrate those Certificates to %s before changing managed DNS", issuer.Name, CloudflareCertificateIssuer)
+				}
 				// Preserve renewal for existing references, using the native solver.
 				issuer.Spec.ACME.Solvers = managementCloudflareIssuer(*settings.Network.Cloudflare).Spec.ACME.Solvers
 				if err := client.Update(ctx, &issuer, ctrlclient.FieldOwner("borq-network")); err != nil {

@@ -11,82 +11,92 @@ import (
 	"github.com/stefanmcshane/borq/api/appapi"
 )
 
-// TestApplicationRoutePolicyFields owns the browser form's label-to-host conversion
-// and ensures posted domain choices are checked against fresh server metadata.
-func TestApplicationRoutePolicyFields(t *testing.T) {
-	assert := is.New(t)
-	var submitted appapi.Patch
-	web, err := NewHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if strings.HasSuffix(request.URL.Path, "/route-policy") {
-			assert.Equal(request.URL.Path, "/api/v1/organizations/team/spaces/dev/route-policy")
-			assert.Equal(request.URL.Query().Get("application"), "webnginx")
-			_ = json.NewEncoder(writer).Encode(appapi.ApplicationRoutePolicy{CertificateIssuer: "space-issuer", Domains: []string{"borq.io"}})
-			return
-		}
-		if request.Method == http.MethodGet && request.URL.Path == "/api/v1/plans/route-plan" {
-			_ = json.NewEncoder(writer).Encode(appapi.Plan{ID: "route-plan", Space: appapi.Space{ID: "space-id"}, Configuration: appapi.Configuration{Apps: []appapi.App{{Name: "webnginx", Image: "traefik/whoami", Port: 80}}}})
-			return
-		}
-		if serveActionPageFixture(writer, request) {
-			return
-		}
-		assert.Equal(request.Method, http.MethodPost)
-		assert.Equal(request.URL.Path, "/api/v1/organizations/team/spaces/dev/plans")
-		assert.NoErr(json.NewDecoder(request.Body).Decode(&submitted))
-		_, _ = writer.Write([]byte(`{"id":"route-plan"}`))
-	}))
-	assert.NoErr(err)
-	form := url.Values{"organization": {"team"}, "space": {"dev"}, "name": {"webnginx"}, "image": {"traefik/whoami"}, "port": {"80"}, "replicas": {"1"}, "format": {"fields"}, "ingressFields": {"on"}, "ingressName": {"tdog"}, "ingressSubdomain": {"web"}, "ingressDomain": {"borq.io"}, "ingressPath": {"/"}}
-	editor := decodeView[applicationEditorData](t, postApplicationEditor(web, form), "application-editor")
-	assert.Equal(editor.Draft.Ingresses[0].Host, "web.borq.io")
-	assert.Equal(editor.Ingresses[0].Subdomain, "web")
-	assert.Equal(editor.Ingresses[0].Domain, "borq.io")
-	assert.Equal(editor.RoutePolicy.CertificateIssuer, "space-issuer")
-	form.Set("action", "plan-app")
-	decodeView[pageData](t, postForm(web, form), "workspace")
-	assert.Equal((*(*submitted.Apps)[0].Ingresses)[0].Host, "web.borq.io")
-	assert.Equal(*(*submitted.Apps)[0].Port, 80)
-	for _, input := range []struct{ field, value, message string }{
-		{"ingressDomain", "attacker.example", "Choose a domain allowed"},
-		{"ingressSubdomain", "web.borq.io", "one subdomain label"},
-		{"ingressSubdomain", "nested.web", "one subdomain label"},
-		{"ingressSubdomain", "-web", "one subdomain label"},
-	} {
-		t.Run(input.value, func(t *testing.T) {
-			form.Set(input.field, input.value)
-			response := postForm(web, form)
-			is.New(t).Equal(response.Code, http.StatusBadRequest)
-			is.New(t).True(strings.Contains(response.Body.String(), input.message))
-			form.Set("ingressDomain", "borq.io")
-			form.Set("ingressSubdomain", "web")
+// TestApplicationFullDomainFields preserves exact full hostnames through form,
+// YAML and plan submissions without deriving a hostname from a selected suffix.
+func TestApplicationFullDomainFields(t *testing.T) {
+	for _, hostname := range []string{"example.com", "shop.example.com", "nested.shop.other.net"} {
+		t.Run(hostname, func(t *testing.T) {
+			assert := is.New(t)
+			var submitted appapi.Patch
+			web, err := NewHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if strings.HasSuffix(request.URL.Path, "/route-policy") {
+					assert.Equal(request.URL.Query().Get("application"), "webnginx")
+					_ = json.NewEncoder(writer).Encode(appapi.ApplicationRoutePolicy{CertificateIssuer: "space-issuer", Domains: []string{}, Hosts: []string{"example.com", "*.example.com"}})
+					return
+				}
+				if request.Method == http.MethodGet && request.URL.Path == "/api/v1/plans/route-plan" {
+					_ = json.NewEncoder(writer).Encode(appapi.Plan{ID: "route-plan", Space: appapi.Space{ID: "space-id"}, Configuration: appapi.Configuration{Apps: []appapi.App{{Name: "webnginx", Image: "traefik/whoami", Port: 80}}}})
+					return
+				}
+				if serveActionPageFixture(writer, request) {
+					return
+				}
+				assert.Equal(request.Method, http.MethodPost)
+				assert.Equal(request.URL.Path, "/api/v1/organizations/team/spaces/dev/plans")
+				assert.NoErr(json.NewDecoder(request.Body).Decode(&submitted))
+				_, _ = writer.Write([]byte(`{"id":"route-plan"}`))
+			}))
+			assert.NoErr(err)
+			form := url.Values{"organization": {"team"}, "space": {"dev"}, "name": {"webnginx"}, "image": {"traefik/whoami"}, "port": {"80"}, "replicas": {"1"}, "format": {"fields"}, "ingressFields": {"on"}, "ingressName": {"public"}, "ingressHost": {hostname}, "ingressPath": {"/"}}
+			editor := decodeView[applicationEditorData](t, postApplicationEditor(web, form), "application-editor")
+			assert.Equal(editor.Draft.Ingresses[0].Host, hostname)
+			assert.Equal(editor.Ingresses[0].Route.Host, hostname)
+			assert.Equal(editor.RoutePolicy.Hosts, []string{"example.com", "*.example.com"})
+			form.Set("action", "plan-app")
+			decodeView[pageData](t, postForm(web, form), "workspace")
+			assert.Equal((*(*submitted.Apps)[0].Ingresses)[0].Host, hostname)
+			assert.Equal(*(*submitted.Apps)[0].Port, 80)
 		})
 	}
 }
 
-// TestApplicationLegacyRoutePolicy preserves unsupported accepted hosts and gives
-// a correction message instead of silently changing them during an editor refresh.
-func TestApplicationLegacyRoutePolicy(t *testing.T) {
+// TestApplicationDomainSetupGuidance carries an API hostname assessment into the
+// editor without hiding or rewriting a manually managed hostname.
+func TestApplicationDomainSetupGuidance(t *testing.T) {
 	assert := is.New(t)
+	hostname, target, recordType := "example.com", "8.8.8.8", "A"
+	verificationName, verificationValue := "_borq-verification.example.com", "space-bound-proof"
+	assessment := appapi.ApplicationDomainStatus{Hostname: hostname, Status: "setup_required", Managed: false, Message: "Point this domain at the public load balancer.", Target: &target, RecordType: &recordType, VerificationName: &verificationName, VerificationValue: &verificationValue}
 	web, err := NewHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/plans") {
+			writer.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(writer).Encode(appapi.Problem{Message: "Verify this domain before planning.", DomainSetup: &assessment})
+			return
+		}
 		assert.Equal(request.URL.Path, "/api/v1/organizations/team/spaces/dev/route-policy")
-		_ = json.NewEncoder(writer).Encode(appapi.ApplicationRoutePolicy{CertificateIssuer: "space-issuer", Domains: []string{"borq.io"}})
+		policy := appapi.ApplicationRoutePolicy{CertificateIssuer: "space-issuer", Domains: []string{}, Hosts: []string{}}
+		if checked := request.URL.Query().Get("hostname"); checked != "" {
+			assert.Equal(checked, hostname)
+			policy.Assessment = &assessment
+		}
+		_ = json.NewEncoder(writer).Encode(policy)
 	}))
 	assert.NoErr(err)
-	form := url.Values{"organization": {"team"}, "space": {"dev"}, "format": {"yaml"}, "configuration": {"name: web\nimage: traefik/whoami\nport: 80\ningresses:\n- name: public\n  host: old.example.com\n"}}
+	form := url.Values{"organization": {"team"}, "space": {"dev"}, "format": {"yaml"}, "configuration": {"name: web\nimage: traefik/whoami\nport: 80\ningresses:\n- name: public\n  host: example.com\n"}}
 	response := postApplicationEditor(web, form)
 	assert.Equal(response.Code, http.StatusOK)
 	editor := decodeView[applicationEditorData](t, response, "application-editor")
-	assert.Equal(editor.Draft.Ingresses[0].Host, "old.example.com")
-	assert.Equal(editor.Ingresses[0].Subdomain, "old.example.com")
-	assert.True(strings.Contains(editor.Ingresses[0].HostError, "outside this space's eligible domains"))
+	assert.Equal(editor.Draft.Ingresses[0].Host, hostname)
+	assert.True(editor.Ingresses[0].Assessment != nil)
+	assert.Equal(editor.Ingresses[0].Assessment.Status, appapi.ApplicationDomainStatusStatus("setup_required"))
+	assert.Equal(*editor.Ingresses[0].Assessment.Target, target)
+	assert.Equal(*editor.Ingresses[0].Assessment.VerificationValue, verificationValue)
 	fields := applicationEditorFields(t, response.Body.String())
+	assert.Equal(fields.Get("ingressHost"), hostname)
+	assert.True(!fields.Has("ingressSubdomain"))
 	response = postApplicationEditor(web, fields)
+	assert.Equal(response.Code, http.StatusOK)
+	fields.Set("action", "plan-app")
+	response = postForm(web, fields)
 	assert.Equal(response.Code, http.StatusBadRequest)
-	assert.True(strings.Contains(response.Body.String(), "one subdomain label"))
+	var problem appapi.Problem
+	assert.NoErr(json.NewDecoder(response.Body).Decode(&problem))
+	assert.True(problem.DomainSetup != nil)
+	assert.Equal(*problem.DomainSetup.VerificationValue, verificationValue)
 }
 
-// TestApplicationRoutePolicyUnavailable keeps internal app drafts editable while
-// failing an actual public route submission when its policy cannot be verified.
+// TestApplicationRoutePolicyUnavailable keeps full hostname drafts editable
+// while exposing the unavailable setup check instead of silently rewriting them.
 func TestApplicationRoutePolicyUnavailable(t *testing.T) {
 	assert := is.New(t)
 	web, err := NewHandler(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -95,18 +105,10 @@ func TestApplicationRoutePolicyUnavailable(t *testing.T) {
 		_, _ = writer.Write([]byte(`{"message":"Cluster is temporarily unreachable."}`))
 	}))
 	assert.NoErr(err)
-	form := url.Values{"organization": {"team"}, "space": {"dev"}, "format": {"fields"}, "name": {"webnginx"}, "image": {"traefik/whoami"}, "port": {"80"}, "replicas": {"1"}, "ingressFields": {"on"}}
+	form := url.Values{"organization": {"team"}, "space": {"dev"}, "format": {"fields"}, "name": {"webnginx"}, "image": {"traefik/whoami"}, "port": {"80"}, "replicas": {"1"}, "ingressFields": {"on"}, "ingressName": {"public"}, "ingressHost": {"example.com"}, "ingressPath": {"/"}}
 	response := postApplicationEditor(web, form)
 	assert.Equal(response.Code, http.StatusOK)
 	editor := decodeView[applicationEditorData](t, response, "application-editor")
-	assert.Equal(editor.Draft.Name, "webnginx")
+	assert.Equal(editor.Draft.Ingresses[0].Host, "example.com")
 	assert.True(strings.Contains(editor.RoutePolicyError, "Cluster is temporarily unreachable"))
-	assert.Equal(len(editor.RoutePolicy.Domains), 0)
-	form.Set("ingressName", "tdog")
-	form.Set("ingressSubdomain", "web")
-	form.Set("ingressDomain", "borq.io")
-	form.Set("ingressPath", "/")
-	response = postApplicationEditor(web, form)
-	assert.Equal(response.Code, http.StatusBadGateway)
-	assert.True(strings.Contains(response.Body.String(), "Cluster is temporarily unreachable"))
 }

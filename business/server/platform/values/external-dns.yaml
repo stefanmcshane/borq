@@ -13,14 +13,23 @@ policy: sync
 registry: txt
 txtOwnerId: {{ quote .NetworkOwner }}
 txtPrefix: "_borq."
+{{- if .ManagedDns.Name }}
+fullnameOverride: {{ quote (printf "external-dns-%s" .ManagedDns.Name) }}
+{{- else }}
 domainFilters: [{{ quote .Network.Cloudflare.WildcardDomain }}]
+{{- end }}
 extraArgs:
   txt-wildcard-replacement: "_wildcard"
+{{- if .ManagedDns.Name }}
+  zone-id-filter: {{ quote .ManagedDns.ZoneID }}
+  regex-domain-filter: {{ quote .ManagedDnsPattern }}
+{{- else }}
   zone-id-filter: {{ quote .Network.Cloudflare.ZoneID }}
+{{- end }}
   label-filter: "borq.run/network-dns=true"
 env:
   - name: CF_API_TOKEN
     valueFrom:
       secretKeyRef:
-        name: borq-network-credentials
+        name: {{ if .ManagedDns.Name }}{{ quote .ManagedDns.CredentialsRef }}{{ else }}borq-network-credentials{{ end }}
         key: cloudflareApiToken

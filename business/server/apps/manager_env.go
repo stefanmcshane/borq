@@ -257,7 +257,7 @@ func splitEnvironmentManifests(manifests []map[string]any) ([]map[string]any, []
 
 // RenderApps returns saved plan artifacts exactly, or creates a target-independent preview.
 func (manager Manager) RenderApps(ctx context.Context, configuration Configuration, namespace, targetID, planID, issuer string, scope ResourceScope) (Rendered, error) {
-	if principal, ok := PrincipalFromContext(ctx); ok && !principal.Admin && scope != (ResourceScope{}) {
+	if principal, ok := PrincipalFromContext(ctx); ok && !principal.Admin && !reflect.DeepEqual(scope, ResourceScope{}) {
 		if err := manager.Authorize(ctx, PermissionAppDeploy, scope.Organization); err != nil {
 			return Rendered{}, err
 		}
@@ -276,7 +276,7 @@ func (manager Manager) RenderApps(ctx context.Context, configuration Configurati
 			if saved.Plan.Space.ID != targetID || saved.Plan.Space.Namespace != namespace || !reflect.DeepEqual(saved.Plan.Configuration, configuration) || issuer != "" && issuer != saved.Plan.Space.CertificateIssuer {
 				return Rendered{}, fmt.Errorf("%w: rendering must match the saved plan", ErrInvalid)
 			}
-			if scope != (ResourceScope{}) && scope != (ResourceScope{Organization: saved.Plan.Space.Organization, Space: saved.Plan.Space.Name, Cluster: saved.Plan.Space.Cluster}) {
+			if !reflect.DeepEqual(scope, ResourceScope{}) && !reflect.DeepEqual(scope, ResourceScope{Organization: saved.Plan.Space.Organization, Space: saved.Plan.Space.Name, Cluster: saved.Plan.Space.Cluster}) {
 				return Rendered{}, fmt.Errorf("%w: rendering scope must match the saved plan", ErrInvalid)
 			}
 			return Rendered{Values: saved.Plan.Values, Manifests: saved.Plan.Manifests, RendererVersion: saved.Plan.RendererVersion, EnvSnapshots: envSnapshots(saved.EnvironmentSecrets)}, nil

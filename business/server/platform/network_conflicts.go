@@ -27,6 +27,11 @@ func checkNetworkControllerConflicts(ctx context.Context, connection kubernetes.
 			}
 			if management && settings.Network.Cloudflare != nil && strings.Contains(image, "external-dns/external-dns") {
 				component, namespace = "external-dns", settings.Namespace
+				for _, entry := range settings.Network.ManagedDns {
+					if deployment.Annotations["meta.helm.sh/release-name"] == "external-dns-"+entry.Name {
+						component = "external-dns-" + entry.Name
+					}
+				}
 			}
 			if component == "" {
 				continue

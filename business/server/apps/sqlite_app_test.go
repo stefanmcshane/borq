@@ -58,7 +58,11 @@ func TestRenderSqlite(t *testing.T) {
 	assert.NoErr(err)
 	deployment := decodeResource[appsv1.Deployment](t, findManifest(t, rendered, "Deployment", "web"))
 	assert.Equal(deployment.Spec.Strategy.Type, appsv1.RecreateDeploymentStrategyType)
+	assert.True(deployment.Spec.Strategy.RollingUpdate == nil)
+	assert.Equal(deployment.Spec.MinReadySeconds, int32(0))
 	pod := deployment.Spec.Template.Spec
+	assert.Equal(*pod.TerminationGracePeriodSeconds, int64(60))
+	assert.True(pod.Containers[0].Lifecycle == nil)
 	assert.Equal(pod.Containers[0].Env, []corev1.EnvVar{{Name: "SQLITE_DATABASE_PATH", Value: "/var/lib/borq/sqlite/app.sqlite"}})
 	assert.Equal(pod.Containers[0].VolumeMounts, []corev1.VolumeMount{{Name: "borq-sqlite", MountPath: "/var/lib/borq/sqlite"}})
 	pods := []corev1.PodSpec{pod, decodeResource[batchv1.CronJob](t, findManifest(t, rendered, "CronJob", "web-sqlite-check")).Spec.JobTemplate.Spec.Template.Spec}

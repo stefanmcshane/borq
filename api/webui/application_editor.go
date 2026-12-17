@@ -67,11 +67,9 @@ type applicationCheckData struct {
 type applicationIngressData struct {
 	// Route keeps the full hostname used by the application API.
 	Route appapi.ExpandedIngress
-	// Subdomain is the single editable DNS label before the selected domain.
-	Subdomain string
-	// Domain is an eligible suffix supplied by the space route policy.
-	Domain string
-	// HostError explains an existing hostname that no longer matches the policy.
+	// Assessment is omitted until a full hostname has been checked by the API.
+	Assessment *appapi.ApplicationDomainStatus
+	// HostError explains why hostname setup could not be checked.
 	HostError string
 	// Saved prevents a named upsert from appearing to delete a deployed route.
 	Saved bool
@@ -86,9 +84,6 @@ func (web handler) applicationDocument(request *http.Request, form url.Values) (
 			return nil, err
 		}
 		return web.trimInputDocument(document, "AppPatch")
-	}
-	if err := web.applicationRouteFields(request, form); err != nil {
-		return nil, err
 	}
 	patch, err := applicationFields(form)
 	if err != nil {
@@ -158,7 +153,7 @@ func (web handler) applicationEditor(writer http.ResponseWriter, request *http.R
 	trimFormFields(form)
 	if form.Has("removeIngress") {
 		index, err := strconv.Atoi(form.Get("removeIngress"))
-		if err != nil || index < 0 || index >= len(form["ingressName"]) || (len(form["ingressName"]) != len(form["ingressHost"]) && len(form["ingressName"]) != len(form["ingressSubdomain"])) || len(form["ingressName"]) != len(form["ingressPath"]) {
+		if err != nil || index < 0 || index >= len(form["ingressName"]) || len(form["ingressName"]) != len(form["ingressHost"]) || len(form["ingressName"]) != len(form["ingressPath"]) {
 			web.problem(writer, request, apiProblem{status: http.StatusBadRequest, message: "Choose an unsaved route to remove."})
 			return
 		}
@@ -166,7 +161,7 @@ func (web handler) applicationEditor(writer http.ResponseWriter, request *http.R
 			web.problem(writer, request, apiProblem{status: http.StatusBadRequest, message: "Deployed routes can be updated, but cannot be removed yet."})
 			return
 		}
-		for _, key := range []string{"ingressName", "ingressHost", "ingressPath", "ingressSubdomain", "ingressDomain"} {
+		for _, key := range []string{"ingressName", "ingressHost", "ingressPath"} {
 			if len(form[key]) > index {
 				form[key] = slices.Delete(form[key], index, index+1)
 			}

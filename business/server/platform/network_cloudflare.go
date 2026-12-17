@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	acmev1 "github.com/cert-manager/cert-manager/pkg/apis/acme/v1"
@@ -12,10 +13,75 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
 // CloudflareCertificateIssuer identifies Let's Encrypt production issuance through native Cloudflare DNS01.
 const CloudflareCertificateIssuer = "letsencrypt-cloudflare"
+
+func reconcileManagedDnsIssuer(ctx context.Context, client ctrlclient.Client, settings Settings) error {
+	if err := ensureDns01Account(ctx, client); err != nil {
+		return err
+	}
+	for _, entry := range settings.Network.ManagedDnsEntries() {
+		var credential corev1.Secret
+		var err error
+		if settings.Network.ManagedDns == nil {
+			credential, err = readNetworkBootstrapCredentials(ctx, client, settings)
+		} else {
+			credential, err = readManagedDnsCredential(ctx, client, settings.Namespace, entry)
+		}
+		if err != nil {
+			return err
+		}
+		secretName := "borq-dns01-" + entry.Name
+		secret := &corev1.Secret{ObjectMeta: networkMetadata(SystemNamespace, secretName), Data: map[string][]byte{"api-token": credential.Data["cloudflareApiToken"]}}
+		if err := ensureNetworkResource(ctx, client, secret); err != nil {
+			return err
+		}
+	}
+
+	from := gatewayv1.NamespacesFromAll
+	challenge := &gatewayv1.Gateway{ObjectMeta: networkMetadata(SystemNamespace, "borq-acme-http"), Spec: gatewayv1.GatewaySpec{GatewayClassName: borqTraefikName,
+		Listeners: []gatewayv1.Listener{{Name: "web", Port: 8000, Protocol: gatewayv1.HTTPProtocolType, AllowedRoutes: &gatewayv1.AllowedRoutes{Namespaces: &gatewayv1.RouteNamespaces{From: &from}}}}}}
+	if err := ensureNetworkResource(ctx, client, challenge); err != nil {
+		return err
+	}
+	if err := ensureNetworkResource(ctx, client, managedDnsIssuer(settings.Network)); err != nil {
+		return err
+	}
+
+	if settings.Network.Cloudflare.ExposureMode() == "tunnel" {
+		return nil
+	}
+	return waitDns01Issuer(ctx, client)
+}
+
+// cert-manager resources retain explicit selectors so managed DNS never becomes
+// the certificate validation method for a manually configured hostname.
+func managedDnsIssuer(network NetworkSettings) *certmanagerv1.ClusterIssuer {
+	settings := CloudflareSettings{}
+	if network.Cloudflare != nil {
+		settings = *network.Cloudflare
+	}
+	issuer := managementCloudflareIssuer(settings)
+	issuer.Spec.ACME.Solvers = nil
+	for _, entry := range network.ManagedDnsEntries() {
+		for _, domain := range entry.Domains {
+			selector := &acmev1.CertificateDNSNameSelector{DNSNames: []string{domain}, MatchLabels: map[string]string{"borq.run/managed-dns": "true"}}
+			if strings.HasPrefix(domain, "*.") {
+				selector = &acmev1.CertificateDNSNameSelector{DNSZones: []string{strings.TrimPrefix(domain, "*.")}, MatchLabels: map[string]string{"borq.run/managed-dns": "true"}}
+			}
+			issuer.Spec.ACME.Solvers = append(issuer.Spec.ACME.Solvers, acmev1.ACMEChallengeSolver{Selector: selector,
+				DNS01: &acmev1.ACMEChallengeSolverDNS01{Cloudflare: &acmev1.ACMEIssuerDNS01ProviderCloudflare{APIToken: &cmmeta.SecretKeySelector{LocalObjectReference: cmmeta.LocalObjectReference{Name: "borq-dns01-" + entry.Name}, Key: "api-token"}}}})
+		}
+	}
+	namespace := gatewayv1.Namespace(SystemNamespace)
+	issuer.Spec.ACME.Solvers = append(issuer.Spec.ACME.Solvers, acmev1.ACMEChallengeSolver{HTTP01: &acmev1.ACMEChallengeSolverHTTP01{GatewayHTTPRoute: &acmev1.ACMEChallengeSolverHTTP01GatewayHTTPRoute{
+		Labels: networkLabels(), ParentRefs: []gatewayv1.ParentReference{{Name: "borq-acme-http", Namespace: &namespace}},
+	}}})
+	return issuer
+}
 
 // The management API token already belongs to this physical cluster. Giving
 // cert-manager its own Secret avoids forwarding local challenges through Borq.

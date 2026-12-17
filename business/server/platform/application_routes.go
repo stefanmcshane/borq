@@ -108,6 +108,27 @@ func ValidateApplicationRouteHost(policy ApplicationRoutePolicy, hostname string
 	return errors.New("public route hostname is not covered by an assigned certificate issuer domain solver")
 }
 
+// ValidateApplicationCertificateHost checks whether the pinned issuer selects a
+// solver for an exact public hostname. DNS write permission is checked separately.
+func ValidateApplicationCertificateHost(policy ApplicationRoutePolicy, hostname string, managed bool) error {
+	if !managedDnsPublicName(hostname) {
+		return errors.New("public route hostname must be one exact public DNS hostname")
+	}
+	labels := map[string]string{}
+	for name, value := range policy.certificateLabels {
+		labels[name] = value
+	}
+	delete(labels, "borq.run/managed-dns")
+	if managed {
+		labels["borq.run/managed-dns"] = "true"
+	}
+	policy.certificateLabels = labels
+	if _, found := applicationRouteSolver(policy, hostname); !found {
+		return errors.New("public route hostname is not covered by the assigned certificate issuer")
+	}
+	return nil
+}
+
 func applicationRouteSolver(policy ApplicationRoutePolicy, hostname string) (acmev1.ACMEChallengeSolver, bool) {
 	selected := -1
 	selectedScore := [3]int{}

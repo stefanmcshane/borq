@@ -11,26 +11,23 @@
     <span class="badge" data-variant="secondary">HTTPS</span></legend
   >
   <p class="field-help">
-    Choose one subdomain for a domain allowed by this space’s cluster
-    certificate issuer. HTTPS certificates are managed automatically.
+    Enter the full domain, such as example.com or shop.example.com. Borq manages
+    DNS for connected domains and shows setup instructions for other domains.
   </p>
-  {#if data.RoutePolicy.certificateIssuer}
-    <p class="field-help">
-      Certificate issuer: <code>{data.RoutePolicy.certificateIssuer}</code> (managed
-      by this space’s cluster)
-    </p>
-  {/if}
   {#if data.RoutePolicyError}
     <p class="field-help" role="alert">
-      {data.RoutePolicyError} Internal applications can still be edited; retry before
-      changing public routes.
-    </p>
-  {:else if data.RoutePolicy.domains.length === 0}
-    <p class="field-help" role="status">
-      No public route domains are configured for this space’s cluster. Configure
-      its certificate issuer before adding a public route.
+      {data.RoutePolicyError} Internal applications can still be edited.
     </p>
   {/if}
+  <datalist id="application-domain-suggestions">
+    {#each data.RoutePolicy.hosts as host}
+      <option
+        value={host.startsWith("*.")
+          ? (data.Draft.name || "app") + host.slice(1)
+          : host}
+      ></option>
+    {/each}
+  </datalist>
   <input type="hidden" name="ingressFields" value="on" />
   <div class="application-route-list">
     {#each data.Ingresses as ingress, ingressIndex}
@@ -74,40 +71,57 @@
             /></label
           >
           <label
-            >Subdomain<input
+            >Domain<input
               class="input mono"
-              name="ingressSubdomain"
-              aria-label="Subdomain"
-              value={ingress.Subdomain}
+              name="ingressHost"
+              aria-label="Domain"
+              value={ingress.Route.host}
+              list="application-domain-suggestions"
               required
-              maxlength="63"
-              pattern={"[a-z0-9]([a-z0-9\\-]*[a-z0-9])?"}
-              placeholder="web"
+              maxlength="253"
+              placeholder="shop.example.com"
               spellcheck="false"
-              aria-invalid={ingress.HostError ? "true" : undefined}
+              aria-invalid={ingress.HostError ||
+              ingress.Assessment?.status === "conflict"
+                ? "true"
+                : undefined}
             />
-            {#if data.RoutePolicy.domains.length > 1}
-              <select
-                class="input mono"
-                name="ingressDomain"
-                aria-label="Route domain"
-                value={ingress.Domain}
-              >
-                {#each data.RoutePolicy.domains as domain}<option value={domain}
-                    >.{domain}</option
-                  >{/each}
-              </select>
-            {:else}
-              <input
-                type="hidden"
-                name="ingressDomain"
-                value={ingress.Domain}
-              />
-              <span class="field-help mono">.{ingress.Domain}</span>
-            {/if}
+            <button
+              class="btn"
+              data-variant="outline"
+              type="submit"
+              name="editorAction"
+              value="check-domain"
+              formaction="/api/ui/application-editor"
+              formnovalidate>Check domain</button
+            >
             {#if ingress.HostError}<span class="field-help" role="alert"
                 >{ingress.HostError}</span
               >{/if}
+            {#if ingress.Assessment}
+              <span
+                class="field-help"
+                role={ingress.Assessment.status === "conflict"
+                  ? "alert"
+                  : "status"}
+              >
+                {ingress.Assessment.message}
+                {#if ingress.Assessment.target && ingress.Assessment.recordType}
+                  <code
+                    >{ingress.Assessment.hostname}
+                    {ingress.Assessment.recordType}
+                    {ingress.Assessment.target}</code
+                  >
+                {/if}
+                {#if ingress.Assessment.verificationName && ingress.Assessment.verificationValue}
+                  <span>Verify this domain by adding a TXT record:</span>
+                  <code
+                    >{ingress.Assessment.verificationName} TXT {ingress
+                      .Assessment.verificationValue}</code
+                  >
+                {/if}
+              </span>
+            {/if}
           </label>
           <label
             >Path prefix<input
@@ -160,7 +174,6 @@
       name="editorAction"
       value="add-ingress"
       formaction="/api/ui/application-editor"
-      disabled={data.RoutePolicy.domains.length === 0}
       formnovalidate><UiIcon data={"plus"} /> Add route</button
     >
     <span class="field-help"

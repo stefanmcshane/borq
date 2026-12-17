@@ -10,43 +10,10 @@ export async function verifyPublicRoutes({ page, origin, api }) {
   await editor.locator('[name="port"]').fill("80");
   await editor.getByRole("button", { name: "Add route", exact: true }).click();
   await editor.locator('[name="ingressName"]').fill("tdog");
-  await editor.locator('[name="ingressSubdomain"]').fill("web");
-  await editor.locator('[name="ingressDomain"]').selectOption("borq.io");
-  assert.equal(await editor.locator('[name="ingressHost"]').count(), 0);
+  await editor.locator('[name="ingressHost"]').fill("web.borq.io");
+  assert.equal(await editor.locator('[name="ingressSubdomain"]').count(), 0);
+  assert.equal(await editor.locator('[name="ingressDomain"]').count(), 0);
   assert.equal(await editor.locator('[name="certificateIssuer"]').count(), 0);
-  await editor.locator('[name="ingressSubdomain"]').fill("nested.web");
-  assert.equal(
-    await editor
-      .locator('[name="ingressSubdomain"]')
-      .evaluate((input) => input.validity.patternMismatch),
-    true,
-  );
-  await editor.locator('[name="ingressSubdomain"]').fill("web");
-  await page.route(
-    "**/api/ui/actions",
-    (route) => {
-      const form = new URLSearchParams(route.request().postData());
-      form.set("ingressDomain", "attacker.example");
-      return route.continue({ postData: form.toString() });
-    },
-    { times: 1 },
-  );
-  await page
-    .getByRole("button", { name: "Review changes", exact: true })
-    .click();
-  await page
-    .locator('.form-errors [role="alert"]')
-    .filter({ hasText: "Choose a domain allowed" })
-    .waitFor();
-  assert.equal(
-    await editor.locator('[name="ingressSubdomain"]').inputValue(),
-    "web",
-  );
-  assert.equal(
-    await editor.locator('[name="image"]').inputValue(),
-    "traefik/whoami",
-  );
-  await editor.locator('[name="ingressDomain"]').selectOption("borq.io");
   await page.locator('[name="editorFormat"][value="yaml"]').click();
   await editor.locator('[name="configuration"]').waitFor();
   assert.match(
@@ -54,14 +21,10 @@ export async function verifyPublicRoutes({ page, origin, api }) {
     /host: web\.borq\.io/,
   );
   await page.locator('[name="editorFormat"][value="fields"]').click();
-  await editor.locator('[name="ingressSubdomain"]').waitFor();
+  await editor.locator('[name="ingressHost"]').waitFor();
   assert.equal(
-    await editor.locator('[name="ingressSubdomain"]').inputValue(),
-    "web",
-  );
-  assert.equal(
-    await editor.locator('[name="ingressDomain"]').inputValue(),
-    "borq.io",
+    await editor.locator('[name="ingressHost"]').inputValue(),
+    "web.borq.io",
   );
   const reviewed = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/api/ui/actions",

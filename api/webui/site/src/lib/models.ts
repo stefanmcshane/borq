@@ -160,15 +160,19 @@ export const applicationCheckDataSchema = z.object({
 });
 export type applicationCheckData = z.output<typeof applicationCheckDataSchema>;
 
+export const applicationDomainStatusSchema = z.object({
+  hostname: z.string(),
+  status: z.enum(["ready", "pending", "setup_required", "conflict"]),
+  managed: z.boolean(),
+  message: z.string(),
+  target: z.string().optional(),
+  recordType: z.string().optional(),
+  verificationName: z.string().optional(),
+  verificationValue: z.string().optional(),
+});
+
 export const applicationIngressDataSchema = z.object({
-  Subdomain: z
-    .string()
-    .nullish()
-    .transform((value) => value ?? ""),
-  Domain: z
-    .string()
-    .nullish()
-    .transform((value) => value ?? ""),
+  Assessment: applicationDomainStatusSchema.nullish(),
   HostError: z
     .string()
     .nullish()
@@ -216,9 +220,15 @@ export const applicationEditorDataSchema = z.object({
         .array(z.string())
         .nullish()
         .transform((value) => value ?? []),
+      hosts: z
+        .array(z.string())
+        .nullish()
+        .transform((value) => value ?? []),
     })
     .nullish()
-    .transform((value) => value ?? { certificateIssuer: "", domains: [] }),
+    .transform(
+      (value) => value ?? { certificateIssuer: "", domains: [], hosts: [] },
+    ),
   Checks: z
     .array(
       applicationCheckDataSchema

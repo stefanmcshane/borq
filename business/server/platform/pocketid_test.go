@@ -126,6 +126,12 @@ func TestPocketIdResources(t *testing.T) {
 	certificate := pocketIdCertificate(input, address.Hostname())
 	is.Equal(certificate.Spec.DNSNames, []string{"id.example.test"})
 	is.Equal(certificate.Spec.IssuerRef.Name, "borq")
+	is.Equal(certificate.Labels["borq.run/managed-dns"], "")
+	input.ManagedDns = true
+	managedCertificate := pocketIdCertificate(input, address.Hostname())
+	is.Equal(managedCertificate.Labels["borq.run/managed-dns"], "true")
+	is.Equal(managedCertificate.Spec.SecretTemplate.Labels["borq.run/managed-dns"], "")
+	is.Equal(pocketIdGateway(input, address.Hostname(), true).Labels["borq.run/managed-dns"], "")
 	local := pocketIdGateway(input, "localhost", false)
 	is.True(local.Spec.Listeners[0].TLS == nil)
 	is.Equal(local.Spec.Listeners[0].Protocol, gatewayv1.HTTPProtocolType)

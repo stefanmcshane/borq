@@ -21,15 +21,37 @@ type ApplicationRoutePolicy struct {
 	CertificateIssuer string `json:"certificateIssuer"`
 	// Domains permits exactly one additional DNS label per public route.
 	Domains []string `json:"domains"`
+	// Hosts suggests exact names and wildcard scopes managed for this space.
+	Hosts []string `json:"hosts"`
+	// Assessment is omitted until a caller asks about one full hostname.
+	Assessment *ApplicationDomainStatus `json:"assessment,omitempty"`
 }
 
 type applicationRouteError struct{ message string }
+
+func planRouteDomains(value any) []string {
+	if domains, ok := value.([]string); ok {
+		return domains
+	}
+	domains := []string{}
+	if entries, ok := value.([]any); ok {
+		for _, entry := range entries {
+			if domain, ok := entry.(string); ok {
+				domains = append(domains, domain)
+			}
+		}
+	}
+	return domains
+}
 
 func (err applicationRouteError) Error() string { return err.message }
 func (err applicationRouteError) Unwrap() error { return ErrInvalid }
 
 // ApplicationRequestMessage exposes only deliberate, credential-free route guidance.
 func ApplicationRequestMessage(err error) string {
+	if status, ok := ApplicationDomainSetup(err); ok {
+		return status.Message
+	}
 	var route applicationRouteError
 	if errors.As(err, &route) {
 		return route.message
@@ -49,7 +71,44 @@ func (manager Manager) GetApplicationRoutePolicy(ctx context.Context, organizati
 		return ApplicationRoutePolicy{}, err
 	}
 	policy, err := manager.applicationIssuerPolicy(ctx, stored.Space, application)
-	return ApplicationRoutePolicy{CertificateIssuer: policy.CertificateIssuer, Domains: policy.Domains}, err
+	result := ApplicationRoutePolicy{CertificateIssuer: policy.CertificateIssuer, Domains: policy.Domains, Hosts: []string{}}
+	if err != nil {
+		return result, err
+	}
+	settings, err := manager.GetPlatformSettings(ctx)
+	if err != nil {
+		return result, err
+	}
+	cluster, _, err := loadDocument[Cluster](ctx, manager.database, "cluster", stored.Space.Organization+"/"+stored.Space.Cluster)
+	if err != nil {
+		return result, err
+	}
+	local, err := manager.applicationOnManagementCluster(ctx, cluster)
+	if err != nil {
+		return result, err
+	}
+	if local && settings.Network.ManagedDns != nil {
+		for _, entry := range settings.Network.ManagedDns {
+			for _, domain := range entry.Domains {
+				if !strings.HasPrefix(domain, "*.") {
+					if err := manager.checkApplicationHostnameOwner(ctx, domain, stored.Space.ID); err != nil {
+						if ApplicationRequestMessage(err) != "" {
+							continue
+						}
+						return result, err
+					}
+				}
+				result.Hosts = append(result.Hosts, domain)
+			}
+		}
+	} else {
+		for _, domain := range policy.Domains {
+			result.Hosts = append(result.Hosts, "*."+domain)
+		}
+	}
+	slices.Sort(result.Hosts)
+	result.Hosts = slices.Compact(result.Hosts)
+	return result, nil
 }
 
 func (manager Manager) applicationIssuerPolicy(ctx context.Context, space Space, application string) (platform.ApplicationRoutePolicy, error) {
@@ -116,6 +175,9 @@ func (manager Manager) applicationTunnelDomain(ctx context.Context, space Space)
 	if err != nil || settings.Network.Cloudflare == nil || settings.Network.Cloudflare.ExposureMode() != "tunnel" {
 		return "", err
 	}
+	if settings.Network.ManagedDns != nil {
+		return "", nil
+	}
 	cluster, _, err := loadDocument[Cluster](ctx, manager.database, "cluster", space.Organization+"/"+space.Cluster)
 	if err != nil {
 		return "", err
@@ -125,6 +187,35 @@ func (manager Manager) applicationTunnelDomain(ctx context.Context, space Space)
 		return "", err
 	}
 	return settings.Network.Cloudflare.WildcardDomain, nil
+}
+
+func (manager Manager) applicationPublicRouteScope(ctx context.Context, space Space) (ResourceScope, error) {
+	scope := ResourceScope{Organization: space.Organization, Space: space.Name, Cluster: space.Cluster}
+	var err error
+	scope.tunnelDomain, err = manager.applicationTunnelDomain(ctx, space)
+	if err != nil {
+		return scope, err
+	}
+	settings, err := manager.GetPlatformSettings(ctx)
+	if err != nil || settings.Network.ManagedDns == nil {
+		return scope, err
+	}
+	cluster, _, err := loadDocument[Cluster](ctx, manager.database, "cluster", space.Organization+"/"+space.Cluster)
+	if err != nil {
+		return scope, err
+	}
+	local, err := manager.applicationOnManagementCluster(ctx, cluster)
+	if err != nil || !local {
+		return scope, err
+	}
+	for _, entry := range settings.Network.ManagedDns {
+		scope.managedDomains = append(scope.managedDomains, entry.Domains...)
+	}
+	slices.Sort(scope.managedDomains)
+	if settings.Network.Cloudflare != nil && settings.Network.Cloudflare.ExposureMode() == "tunnel" {
+		scope.tunnelDomains = append([]string{}, scope.managedDomains...)
+	}
+	return scope, nil
 }
 
 func (manager Manager) validateApplicationRoutes(ctx context.Context, space Space, configuration Configuration) error {
@@ -137,7 +228,21 @@ func (manager Manager) validateApplicationRoutes(ctx context.Context, space Spac
 			return err
 		}
 		for _, route := range application.Ingresses {
-			if err := platform.ValidateApplicationRouteHost(policy, route.Host); err != nil {
+			settings, err := manager.GetPlatformSettings(ctx)
+			if err != nil {
+				return err
+			}
+			if settings.Network.ManagedDns != nil || settings.Network.ManagementHostname != "" {
+				_, managed := settings.Network.ManagedDnsForHost(route.Host)
+				if err := platform.ValidateApplicationCertificateHost(policy, route.Host, managed); err != nil {
+					return applicationRouteError{"The hostname requires a certificate solver on the space's ClusterIssuer " + policy.CertificateIssuer + ". Connect its DNS provider for DNS01, or configure HTTP01 for manually managed DNS."}
+				}
+				if !managed {
+					if err := manager.validateManualApplicationDomain(ctx, space, settings.Network, route.Host); err != nil {
+						return err
+					}
+				}
+			} else if err := platform.ValidateApplicationRouteHost(policy, route.Host); err != nil {
 				return applicationRouteError{fmt.Sprintf("Public routes must use one subdomain label under a domain permitted by the space's ClusterIssuer %s: %s.", policy.CertificateIssuer, strings.Join(policy.Domains, ", "))}
 			}
 			if err := manager.validateApplicationDnsAuthority(ctx, space, route.Host); err != nil {
@@ -150,8 +255,12 @@ func (manager Manager) validateApplicationRoutes(ctx context.Context, space Spac
 
 func (manager Manager) validateApplicationDnsAuthority(ctx context.Context, space Space, host string) error {
 	settings, err := manager.GetPlatformSettings(ctx)
-	if err != nil || settings.Network.Cloudflare == nil || !networkDnsPublicHost(host, settings.Network.Cloudflare.WildcardDomain) {
+	if err != nil || settings.Network.Cloudflare == nil {
 		return err
+	}
+	entry, managed := settings.Network.ManagedDnsForHost(host)
+	if !managed {
+		return nil
 	}
 	cluster, _, err := loadDocument[Cluster](ctx, manager.database, "cluster", space.Organization+"/"+space.Cluster)
 	if err != nil {
@@ -160,6 +269,14 @@ func (manager Manager) validateApplicationDnsAuthority(ctx context.Context, spac
 	local, err := manager.applicationOnManagementCluster(ctx, cluster)
 	if err != nil || local {
 		return err
+	}
+	if settings.Network.ManagedDns != nil {
+		for _, pattern := range entry.Domains {
+			if strings.HasPrefix(pattern, "*.") && networkDnsPublicHost(host, cluster.ID+"."+strings.TrimPrefix(pattern, "*.")) {
+				return nil
+			}
+		}
+		return applicationRouteError{"This hostname uses management DNS and is outside this remote cluster's delegated subtree."}
 	}
 	domain := cluster.ID + "." + settings.Network.Cloudflare.WildcardDomain
 	if !networkDnsPublicHost(host, domain) {

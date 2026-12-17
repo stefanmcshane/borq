@@ -38,7 +38,9 @@ func TestApplicationRoutePolicyTransportParity(t *testing.T) {
 	assert.NoErr(err)
 	storedCluster, err := json.Marshal(apps.Cluster{ID: platform.ClusterID("team", "local"), Organization: "team", Name: "local", KubeconfigPath: configuration})
 	assert.NoErr(err)
-	assert.NoErr(database.Commit(t.Context(), []sqlite.Write{{Collection: "space", Key: "team/dev", Value: storedSpace}, {Collection: "cluster", Key: "team/local", Value: storedCluster}}))
+	storedOrganization, err := json.Marshal(apps.Organization{Name: "team", ID: "fixture-organization-identity"})
+	assert.NoErr(err)
+	assert.NoErr(database.Commit(t.Context(), []sqlite.Write{{Collection: "organization", Key: "team", Value: storedOrganization}, {Collection: "space", Key: "team/dev", Value: storedSpace}, {Collection: "cluster", Key: "team/local", Value: storedCluster}}))
 	assert.NoErr(database.Close())
 	manager, err := apps.NewManager(t.Context(), apps.NewInput{DatabasePath: file})
 	assert.NoErr(err)
@@ -58,4 +60,23 @@ func TestApplicationRoutePolicyTransportParity(t *testing.T) {
 	assert.NoErr(err)
 	assert.True(result.IsError)
 	assert.Equal(result.Content[0].(*mcp.TextContent).Text, response.Body.String())
+
+	// The read-only hostname check must carry the same structured setup guidance
+	// through both transports; callers must not parse a prose-only tool error.
+	checked := httptest.NewRecorder()
+	api.ServeHTTP(checked, httptest.NewRequest(http.MethodGet, "/api/v1/organizations/team/spaces/dev/route-policy?application=web&hostname=web.outside.test", nil))
+	assert.Equal(checked.Code, http.StatusOK)
+	var policy appapi.ApplicationRoutePolicy
+	assert.NoErr(json.Unmarshal(checked.Body.Bytes(), &policy))
+	assert.True(policy.Assessment != nil)
+	assert.Equal(policy.Assessment.Hostname, "web.outside.test")
+	assert.Equal(string(policy.Assessment.Status), "setup_required")
+	assert.True(!policy.Assessment.Managed)
+	assert.True(policy.Assessment.Message != "")
+	assert.True(policy.Assessment.VerificationName != nil && *policy.Assessment.VerificationName != "")
+	assert.True(policy.Assessment.VerificationValue != nil && *policy.Assessment.VerificationValue != "")
+	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "GetApplicationRoutePolicy", Arguments: json.RawMessage(`{"path":{"organization":"team","space":"dev"},"query":{"application":"web","hostname":"web.outside.test"}}`)})
+	assert.NoErr(err)
+	assert.True(!result.IsError)
+	assert.Equal(result.Content[0].(*mcp.TextContent).Text, checked.Body.String())
 }

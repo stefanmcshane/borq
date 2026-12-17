@@ -171,18 +171,18 @@ func (manager Manager) enqueuePlan(ctx context.Context, id string) (Operation, e
 		return Operation{}, err
 	}
 	if saved.DeleteApp == "" {
-		// Recheck ownership under the acceptance lock. Deletion removes authority
-		// and must remain possible when the old issuer or routing is unavailable.
-		if err := manager.validateApplicationRoutes(ctx, stored.Space, saved.Plan.Configuration); err != nil {
-			return Operation{}, err
-		}
-		tunnelDomain, err := manager.applicationTunnelDomain(ctx, stored.Space)
+		publicScope, err := manager.applicationPublicRouteScope(ctx, stored.Space)
 		if err != nil {
 			return Operation{}, err
 		}
 		plannedTunnelDomain, _ := saved.Plan.Values["tunnelDomain"].(string)
-		if tunnelDomain != plannedTunnelDomain || stored.Space.CertificateIssuer != saved.Plan.Space.CertificateIssuer {
+		if publicScope.tunnelDomain != plannedTunnelDomain || !slices.Equal(publicScope.managedDomains, planRouteDomains(saved.Plan.Values["managedDomains"])) || !slices.Equal(publicScope.tunnelDomains, planRouteDomains(saved.Plan.Values["tunnelDomains"])) || stored.Space.CertificateIssuer != saved.Plan.Space.CertificateIssuer {
 			return Operation{}, applicationRouteError{"The space's issuer or public routing changed. Create a new application plan."}
+		}
+		// Recheck ownership under the acceptance lock. Deletion removes authority
+		// and must remain possible when the old issuer or routing is unavailable.
+		if err := manager.validateApplicationRoutes(ctx, stored.Space, saved.Plan.Configuration); err != nil {
+			return Operation{}, err
 		}
 	}
 	if stored.ActiveOperation != "" {

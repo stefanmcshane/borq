@@ -13,7 +13,7 @@ import (
 
 // TestCloudflareDnsCleanup owns provider receipt/target checks, deletion ordering and retry after a partial failure.
 func TestCloudflareDnsCleanup(t *testing.T) {
-	for _, mode := range []string{"owned", "competing receipt", "changed target", "partial failure"} {
+	for _, mode := range []string{"owned", "competing receipt", "changed target", "partial failure", "exact scope", "wildcard scope", "outside scope", "wildcard excludes apex"} {
 		t.Run(mode, func(t *testing.T) {
 			assert := is.New(t)
 			receiptID, targetID, foreignID := strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Repeat("3", 32)
@@ -32,6 +32,11 @@ func TestCloudflareDnsCleanup(t *testing.T) {
 				record := records[targetID]
 				record.Content = "foreign.example.test"
 				records[targetID] = record
+			}
+			if mode == "wildcard excludes apex" {
+				receipt, record := records[receiptID], records[targetID]
+				receipt.Name, record.Name = "_borq.cname-example.test", "example.test"
+				records[receiptID], records[targetID] = receipt, record
 			}
 			var deleted []string
 			denyReceipt := mode == "partial failure"
@@ -78,7 +83,25 @@ func TestCloudflareDnsCleanup(t *testing.T) {
 			defer server.Close()
 			client := testClient(t, server.URL)
 			input := DnsCleanupInput{OwnerID: "borq-physical", Namespace: "borq-mgmt", Domain: "example.test", Targets: []string{target}}
+			switch mode {
+			case "exact scope":
+				input.Domains = []string{"production.example.test"}
+			case "wildcard scope", "wildcard excludes apex":
+				input.Domains = []string{"*.example.test"}
+			case "outside scope":
+				input.Domains = []string{"example.test"}
+			}
 			plan, err := client.CleanupExternalDns(t.Context(), input)
+			if mode == "outside scope" || mode == "wildcard excludes apex" {
+				assert.NoErr(err)
+				assert.Equal(len(plan), 0)
+				input.Confirm = true
+				_, err = client.CleanupExternalDns(t.Context(), input)
+				assert.NoErr(err)
+				assert.Equal(len(deleted), 0)
+				assert.Equal(len(records), 3)
+				return
+			}
 			if mode == "competing receipt" || mode == "changed target" {
 				assert.True(err != nil)
 				assert.Equal(len(deleted), 0)
@@ -114,7 +137,7 @@ func TestCloudflareDnsCleanup(t *testing.T) {
 
 // TestCloudflareTunnelCleanup proves exact stored identity/configuration checks and idempotent provider deletion without creating a tunnel.
 func TestCloudflareTunnelCleanup(t *testing.T) {
-	for _, mode := range []string{"owned", "disabled provider defaults", "private routing", "foreign route", "foreign identity"} {
+	for _, mode := range []string{"owned", "disabled provider defaults", "private routing", "foreign route", "foreign identity", "managed hostnames"} {
 		t.Run(mode, func(t *testing.T) {
 			assert := is.New(t)
 			owner, namespace, domain := "borq-physical", "borq-mgmt", "example.test"
@@ -130,6 +153,9 @@ func TestCloudflareTunnelCleanup(t *testing.T) {
 					value = map[string]any{"id": strings.Repeat("b", 32), "account": map[string]string{"id": tunnel.AccountID}}
 				case strings.HasSuffix(request.URL.Path, "/configurations"):
 					configuration := map[string]any{"ingress": []any{map[string]string{"hostname": "*.example.test", "service": "http://borq-traefik.borq-system.svc.cluster.local:80"}, map[string]string{"service": "http_status:404"}}}
+					if mode == "managed hostnames" {
+						configuration["ingress"] = []any{map[string]string{"hostname": "example.test", "service": "http://borq-traefik.borq-system.svc.cluster.local:80"}, map[string]string{"hostname": "*.example.test", "service": "http://borq-traefik.borq-system.svc.cluster.local:80"}, map[string]string{"hostname": "another.test", "service": "http://borq-traefik.borq-system.svc.cluster.local:80"}, map[string]string{"service": "http_status:404"}}
+					}
 					if mode == "disabled provider defaults" {
 						configuration["warp-routing"] = map[string]bool{"enabled": false}
 						configuration["originRequest"] = map[string]any{}
@@ -164,21 +190,27 @@ func TestCloudflareTunnelCleanup(t *testing.T) {
 			}))
 			defer server.Close()
 			client := testClient(t, server.URL)
-			err := client.CleanupTunnel(t.Context(), tunnel, owner, namespace, domain, false)
+			cleanup := func(confirm bool) error {
+				if mode == "managed hostnames" {
+					return client.CleanupTunnelHosts(t.Context(), tunnel, owner, namespace, []string{"example.test", "*.example.test", "another.test"}, confirm)
+				}
+				return client.CleanupTunnel(t.Context(), tunnel, owner, namespace, domain, confirm)
+			}
+			err := cleanup(false)
 			if mode == "private routing" || mode == "foreign route" || mode == "foreign identity" {
 				assert.True(err != nil)
 				assert.Equal(len(deleted), 0)
-				assert.True(client.CleanupTunnel(t.Context(), tunnel, owner, namespace, domain, true) != nil)
+				assert.True(cleanup(true) != nil)
 				assert.Equal(len(deleted), 0)
 				return
 			}
 			assert.NoErr(err)
 			assert.Equal(len(deleted), 0)
-			assert.NoErr(client.CleanupTunnel(t.Context(), tunnel, owner, namespace, domain, true))
+			assert.NoErr(cleanup(true))
 			assert.Equal(len(deleted), 2)
 			assert.True(strings.HasSuffix(deleted[0], "/connections"))
 			assert.True(strings.HasSuffix(deleted[1], "/"+tunnel.ID))
-			assert.NoErr(client.CleanupTunnel(t.Context(), tunnel, owner, namespace, domain, true))
+			assert.NoErr(cleanup(true))
 			assert.Equal(len(deleted), 2)
 		})
 	}

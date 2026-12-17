@@ -14,6 +14,8 @@ type apiProblem struct {
 	status     int
 	message    string
 	retryAfter string
+	// domainSetup preserves optional API guidance when a plan needs manual DNS.
+	domainSetup *appapi.ApplicationDomainStatus
 }
 
 func (problem apiProblem) Error() string { return problem.message }
@@ -42,7 +44,7 @@ func requestApi[Output any](ctx context.Context, api http.Handler, method, path 
 	if response.status >= http.StatusBadRequest {
 		problem := appapi.Problem{Message: "The management API could not complete this request."}
 		_ = json.Unmarshal(response.body.Bytes(), &problem)
-		return output, apiProblem{status: response.status, message: problem.Message, retryAfter: response.header.Get("Retry-After")}
+		return output, apiProblem{status: response.status, message: problem.Message, retryAfter: response.header.Get("Retry-After"), domainSetup: problem.DomainSetup}
 	}
 	if err := json.Unmarshal(response.body.Bytes(), &output); err != nil {
 		return output, fmt.Errorf("decode management response: %w", err)

@@ -10,6 +10,14 @@ import (
 func (manager Manager) normalizeManagementIdentity(ctx context.Context, configuration ManagementConfiguration) (ManagementConfiguration, error) {
 	configuration.Organizations = slices.Clone(configuration.Organizations)
 	publicURL := strings.TrimRight(strings.TrimSpace(configuration.BorqPublicURL), "/")
+	if configuration.Network != nil && configuration.Network.ManagementHostname != "" {
+		hostname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(configuration.Network.ManagementHostname), "."))
+		origin := "https://" + hostname
+		if publicURL != "" && publicURL != origin {
+			return ManagementConfiguration{}, fmt.Errorf("%w: network.managementHostname and borqPublicUrl must identify the same hostname", ErrInvalid)
+		}
+		publicURL, configuration.BorqPublicURL = origin, origin
+	}
 	if publicURL == "" {
 		settings, err := manager.GetPlatformSettings(ctx)
 		if err != nil {

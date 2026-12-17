@@ -442,6 +442,15 @@ func respond[Model any](writer http.ResponseWriter, status int, result any, err 
 			if message == "" {
 				message = "request configuration is invalid"
 			}
+			if setup, found := apps.ApplicationDomainSetup(err); found {
+				assessment, conversionErr := convert[ApplicationDomainStatus](setup)
+				if conversionErr != nil {
+					writeProblem(writer, http.StatusInternalServerError, "unable to encode domain setup instructions")
+					return
+				}
+				writeJSON(writer, http.StatusBadRequest, Problem{Message: message, DomainSetup: &assessment})
+				return
+			}
 			writeProblem(writer, http.StatusBadRequest, message)
 		default:
 			writeProblem(writer, http.StatusInternalServerError, "application manager request failed")

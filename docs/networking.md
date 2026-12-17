@@ -64,16 +64,16 @@ borq management bootstrap \
   --file management.yaml
 ```
 
-The public Borq server hostname is `<management-cluster-name>.<wildcardDomain>`.
-The name comes from the selected kubeconfig cluster on first setup; reruns preserve
+The legacy public Borq server hostname is `<management-cluster-name>.<wildcardDomain>`.
+Set `network.managementHostname` to choose it explicitly. The legacy name comes from the selected kubeconfig cluster on first setup; reruns preserve
 the installed name. For a cluster named `production` with the suffix above,
 `production.prod-test.borq.io`
 routes through its dedicated Gateway and HTTPRoute to the Borq server Service.
 Direct exposure uses HTTPS and a `letsencrypt-cloudflare` Certificate; tunnel
 exposure uses HTTP behind cloudflared without an origin Certificate. PocketID retains its
 configured hostname and routes to its own Service; it does not share Borq's backend.
-The tunnel has a single wildcard rule pointing to Traefik over cluster-local HTTP,
-with the public Host preserved. Cloudflare handles public TLS and encrypts the
+The tunnel forwards configured exact and wildcard names to Traefik over
+cluster-local HTTP, with the public Host preserved. Cloudflare handles public TLS and encrypts the
 connection to cloudflared; the final in-cluster hop uses HTTP. Traefik makes every service
 routing decision. ExternalDNS publishes the individual proxied public host records to the
 tunnel target, or to the observed public Gateway address for direct exposure.
@@ -173,6 +173,115 @@ Cloudflare's browser-facing certificate coverage.
 These exposure fields require a CLI and server containing this change; rc6
 continues to accept its existing `tunnel.enabled` configuration.
 
+## Configure multiple managed domains
+
+Set `network.managementHostname` to the exact hostname that serves Borq. Each
+`managedDns` entry names a DNS zone connection and the names Borq may configure.
+The management hostname is reserved: applications cannot claim it.
+
+```yaml
+network:
+  managementHostname: borq.example.com
+  cloudflare:
+    exposure: direct
+    directTarget: public-lb.example.net
+    acmeEmail: admin@example.com
+  managedDns:
+    - name: primary
+      provider: cloudflare
+      zoneId: "YOUR_32_CHARACTER_EXAMPLE_COM_ZONE_ID"
+      apiToken: YOUR_PRIMARY_ZONE_SCOPED_TOKEN
+      domains:
+        - example.com
+        - "*.example.com"
+    - name: another-domain
+      provider: cloudflare
+      zoneId: "YOUR_32_CHARACTER_ANOTHER_NET_ZONE_ID"
+      apiToken: YOUR_OTHER_ACCOUNT_ZONE_SCOPED_TOKEN
+      domains:
+        - another.net
+        - "*.another.net"
+```
+
+Use a real 32-character hexadecimal Cloudflare zone ID for each entry. Tokens
+need zone read and DNS edit permission for their zone. Entries may use separate
+Cloudflare accounts with direct exposure. A shared Cloudflare tunnel requires
+its managed zones to be in the tunnel's account; cross-account tunnel routing
+requires a separate custom-hostname integration and is not provisioned here.
+
+First apply accepts `apiToken`. Borq stages each token in a private Secret named
+`borq-managed-dns-<entry-name>`. Exports replace the token with `credentialsRef`;
+reuse that exported reference on subsequent applies. Omit `managedDns` to keep
+installed entries. An empty list requests no managed DNS entries. Names must not
+overlap across entries because Borq must select one credential for each write.
+Only the Cloudflare provider is currently supported.
+
+You can add entries, expand their domain scope, and rotate credentials. First
+migrate the affected DNS records and controller if you need to remove or rename
+an installed connection, change its zone, narrow its domain scope, or switch
+from legacy ExternalDNS. Borq rejects those changes before storing credentials
+or replacing network settings.
+
+An exact domain grants that hostname only. `*.example.com` covers one additional
+label, such as `shop.example.com`; it does not include `example.com` or
+`shop.internal.example.com`. To permit only Borq's hostname, use:
+
+```yaml
+network:
+  managementHostname: borq.example.com
+  managedDns:
+    - name: primary
+      provider: cloudflare
+      zoneId: "YOUR_32_CHARACTER_EXAMPLE_COM_ZONE_ID"
+      apiToken: YOUR_ZONE_SCOPED_TOKEN
+      domains: [borq.example.com]
+```
+
+`managementHostname` may also use manually configured DNS outside `managedDns`.
+It must be an exact public hostname, never a wildcard. Point that hostname at
+the public load balancer and allow certificate validation to reach it. Merely
+pointing an external domain at a Cloudflare tunnel does not register the
+hostname or obtain its Cloudflare edge certificate.
+
+Existing `network.cloudflare.wildcardDomain` configuration remains supported.
+It retains the existing generated Borq hostname when `managementHostname` is
+omitted. `managementHostname` and `borqPublicUrl`, when both supplied, must name
+the same public origin.
+
+## Choose an application domain
+
+API, MCP, and the application editor use a full hostname for every public route:
+
+```yaml
+ingresses:
+  - name: public
+    host: example.com
+    path: /
+```
+
+Use `GetApplicationRoutePolicy` with the space and application to list managed
+hostname suggestions. Supply its optional `hostname` query to assess an exact
+hostname. The response includes `hosts` and an optional `assessment` containing
+`hostname`, `status`, `managed`, and `message`. When a public destination is
+available, `target` and `recordType` describe the traffic DNS record to configure.
+For an externally managed app hostname, add the TXT record described by
+`verificationName` and `verificationValue` as well. This proves the domain belongs
+to the requesting organization and space; pointing at a shared load balancer alone
+does not prove which space owns it. Borq checks that TXT record before planning
+and again before applying the route. A plan request that needs setup returns the
+same assessment in `Problem.domainSetup`, so clients do not have to call the
+lookup first or parse the error message.
+The MCP tool derives from this same API operation and returns the same data.
+
+`managed: true` means Borq has a connection that covers the requested name.
+`setup_required` includes manual setup guidance when it does not. `pending`
+does not assert that public DNS and TLS have been verified. A hostname reserved
+for Borq, identity services, or another space reports a conflict.
+
+The editor's **Domain** field accepts the same full hostname, offers connected
+names as suggestions, and displays the assessment when the draft is refreshed.
+Application planning validates the hostname independently of this lookup.
+
 ## Workload spaces
 
 The management provider credentials are not inherited by separate application
@@ -182,8 +291,8 @@ on the space's cluster. A converged management/application cluster can select th
 management `letsencrypt-cloudflare` issuer. A separate cluster can use a native Cloudflare
 ClusterIssuer with its own zone-scoped Secret; it does not use a Borq DNS broker.
 
-Independent per-space provider, zone and credential-reference provisioning is
-planned, not implemented by `network.cloudflare`. A single native issuer can use
+`network.managedDns` registers management-owned provider connections. Independent
+per-space provider and credential provisioning is not supplied by these entries. A single native issuer can use
 multiple DNS solver selectors for multiple zones; a separate ClusterIssuer per
 zone is optional. Solver selectors choose a solver but do not replace Kubernetes
 certificate-request authorization or Cloudflare credential restrictions.

@@ -31,6 +31,9 @@ var chartFiles embed.FS
 type ResourceScope struct {
 	// Only server-side planning can select a trusted Cloudflare tunnel origin.
 	tunnelDomain string
+	// Managed names and tunnel routing are frozen separately from the app's requested hostnames.
+	managedDomains []string
+	tunnelDomains  []string
 	// Organization is the organization's unique name, which is its current identifier.
 	Organization string `json:"organization"`
 	// Space is the space's readable name within the organization.
@@ -96,7 +99,7 @@ func renderWithEnv(configuration Configuration, namespace, targetID, planID, cer
 		return Rendered{}, err
 	}
 	identity := map[string]string{"borq.run/space-id": targetID}
-	if scope != (ResourceScope{}) {
+	if scope.Organization != "" || scope.Space != "" || scope.Cluster != "" {
 		if err := validateNames(scope.Organization, scope.Space, scope.Cluster); err != nil {
 			return Rendered{}, fmt.Errorf("invalid render scope: %w", err)
 		}
@@ -112,6 +115,8 @@ func renderWithEnv(configuration Configuration, namespace, targetID, planID, cer
 	}
 	values["certificateIssuer"] = certificateIssuer
 	values["tunnelDomain"] = scope.tunnelDomain
+	values["managedDomains"] = append([]string{}, scope.managedDomains...)
+	values["tunnelDomains"] = append([]string{}, scope.tunnelDomains...)
 	for index, value := range values["apps"].([]any) {
 		application := value.(map[string]any)
 		application["sqlite"], err = sqliteValues(canonical.Apps[index], targetID, sqliteStorage)
@@ -122,6 +127,17 @@ func renderWithEnv(configuration Configuration, namespace, targetID, planID, cer
 		for _, entry := range application["ingresses"].([]any) {
 			route := entry.(map[string]any)
 			route["tunnel"] = scope.tunnelDomain != "" && networkDnsPublicHost(route["host"].(string), scope.tunnelDomain)
+			for _, domain := range scope.tunnelDomains {
+				if platform.ManagedDnsDomainMatches(domain, route["host"].(string)) {
+					route["tunnel"] = true
+				}
+			}
+			route["managedDns"] = false
+			for _, domain := range scope.managedDomains {
+				if platform.ManagedDnsDomainMatches(domain, route["host"].(string)) {
+					route["managedDns"] = true
+				}
+			}
 		}
 		selected := predeployApps == nil || slices.Contains(predeployApps, canonical.Apps[index].Name)
 		application["runPredeploy"] = selected

@@ -29,7 +29,7 @@ func readNetworkSettings(path, clusterName string) (platform.NetworkSettings, er
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return settings, errors.New("network settings must contain one JSON object")
 	}
-	if settings.Tailscale == nil && settings.Cloudflare == nil {
+	if settings.Tailscale == nil && settings.Cloudflare == nil && settings.ManagementHostname == "" && settings.ManagedDns == nil {
 		return settings, errors.New("mounted network settings must configure a provider; restore the installed configuration")
 	}
 	return platform.NormalizeNetworkSettings(settings, clusterName)

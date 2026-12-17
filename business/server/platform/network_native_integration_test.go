@@ -197,4 +197,37 @@ func TestNetworkNativeIntegration(t *testing.T) {
 	assert.NoErr(reconcileManagementTunnel(ctx, connection, settings))
 	assert.NoErr(client.Get(ctx, ctrlclient.ObjectKeyFromObject(connector), connector))
 	assert.Equal(*connector.Spec.Replicas, int32(0))
+	t.Run("managed DNS connections persist separate solver credentials", func(t *testing.T) {
+		assert := is.New(t)
+		network := managedDnsTestSettings()
+		network.Cloudflare = &CloudflareSettings{Exposure: "tunnel"}
+		other := network.ManagedDns[0]
+		other.Name, other.ZoneID, other.CredentialsRef, other.Domains = "other", strings.Repeat("b", 32), "borq-managed-dns-other", []string{"another.test"}
+		network.ManagedDns = append(network.ManagedDns, other)
+		for _, entry := range network.ManagedDns {
+			metadata := networkMetadata(ManagementNamespace, entry.CredentialsRef)
+			metadata.Labels["app.kubernetes.io/name"] = entry.CredentialsRef
+			assert.NoErr(client.Create(ctx, &corev1.Secret{ObjectMeta: metadata, Data: map[string][]byte{"cloudflareApiToken": []byte("fixture-token-" + entry.Name)}}))
+		}
+		// No controller or provider is mocked as ready. This check owns native
+		// Kubernetes persistence of selectors, credentials and the HTTP01 listener.
+		assert.NoErr(reconcileManagedDnsIssuer(ctx, client, Settings{Namespace: ManagementNamespace, Network: network}))
+		var issuer certmanagerv1.ClusterIssuer
+		assert.NoErr(client.Get(ctx, ctrlclient.ObjectKey{Name: CloudflareCertificateIssuer}, &issuer))
+		assert.Equal(len(issuer.Spec.ACME.Solvers), 4)
+		assert.Equal(issuer.Spec.ACME.Solvers[0].Selector.DNSNames, []string{"example.test"})
+		assert.Equal(issuer.Spec.ACME.Solvers[1].Selector.DNSZones, []string{"example.test"})
+		assert.Equal(issuer.Spec.ACME.Solvers[2].DNS01.Cloudflare.APIToken.Name, "borq-dns01-other")
+		assert.True(issuer.Spec.ACME.Solvers[3].HTTP01.GatewayHTTPRoute != nil)
+		assert.True(generatedManagedDnsIssuer(issuer))
+		for _, entry := range network.ManagedDns {
+			var credential corev1.Secret
+			assert.NoErr(client.Get(ctx, ctrlclient.ObjectKey{Namespace: SystemNamespace, Name: "borq-dns01-" + entry.Name}, &credential))
+			assert.Equal(string(credential.Data["api-token"]), "fixture-token-"+entry.Name)
+		}
+		var gateway gatewayv1.Gateway
+		assert.NoErr(client.Get(ctx, ctrlclient.ObjectKey{Namespace: SystemNamespace, Name: "borq-acme-http"}, &gateway))
+		assert.Equal(gateway.Spec.Listeners[0].Protocol, gatewayv1.HTTPProtocolType)
+		assert.Equal(*gateway.Spec.Listeners[0].AllowedRoutes.Namespaces.From, gatewayv1.NamespacesFromAll)
+	})
 }

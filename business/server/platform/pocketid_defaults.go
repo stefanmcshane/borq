@@ -3,7 +3,9 @@ package platform
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -62,7 +64,15 @@ func pocketIdCertificateIssuers(issuers []certmanagerv1.ClusterIssuer) PocketIdC
 		acme := issuer.Spec.ACME
 		// An arbitrary ACME URL does not establish production trust. Restrict
 		// automatic selection to Let's Encrypt's published production directory.
-		if acme == nil || acme.Server != "https://acme-v02.api.letsencrypt.org/directory" || acme.SkipTLSVerify || len(acme.Solvers) != 1 {
+		if acme == nil || acme.Server != "https://acme-v02.api.letsencrypt.org/directory" || acme.SkipTLSVerify {
+			continue
+		}
+		if generatedManagedDnsIssuer(issuer) {
+			candidates = append(candidates, issuer.Name)
+			preferred = issuer.Name
+			continue
+		}
+		if len(acme.Solvers) != 1 {
 			continue
 		}
 		solver := acme.Solvers[0]
@@ -90,4 +100,50 @@ func pocketIdCertificateIssuers(issuers []certmanagerv1.ClusterIssuer) PocketIdC
 		result.Default = candidates[0]
 	}
 	return result
+}
+
+func generatedManagedDnsIssuer(issuer certmanagerv1.ClusterIssuer) bool {
+	acme := issuer.Spec.ACME
+	if issuer.Name != CloudflareCertificateIssuer || checkNetworkOwner(&issuer) != nil || acme == nil || len(acme.Solvers) == 0 || acme.PrivateKey.Name != "borq-letsencrypt-account" {
+		return false
+	}
+	fallback := acme.Solvers[len(acme.Solvers)-1].DeepCopy()
+	if fallback.HTTP01 == nil || fallback.HTTP01.GatewayHTTPRoute == nil || len(fallback.HTTP01.GatewayHTTPRoute.ParentRefs) != 1 {
+		return false
+	}
+	parent := &fallback.HTTP01.GatewayHTTPRoute.ParentRefs[0]
+	if parent.Group != nil && string(*parent.Group) == "gateway.networking.k8s.io" {
+		parent.Group = nil
+	}
+	if parent.Kind != nil && string(*parent.Kind) == "Gateway" {
+		parent.Kind = nil
+	}
+	expected := managedDnsIssuer(NetworkSettings{}).Spec.ACME.Solvers[0]
+	if !reflect.DeepEqual(*fallback, expected) {
+		return false
+	}
+	for _, solver := range acme.Solvers[:len(acme.Solvers)-1] {
+		if solver.DNS01 == nil || solver.DNS01.Cloudflare == nil || solver.DNS01.Cloudflare.APIToken == nil || solver.Selector == nil {
+			return false
+		}
+		name, found := strings.CutPrefix(solver.DNS01.Cloudflare.APIToken.Name, "borq-dns01-")
+		if !found || name == "" || len(name) > 40 || strings.Contains(name, ".") || !managedDnsPublicName(name+".invalid") {
+			return false
+		}
+		domain := ""
+		if len(solver.Selector.DNSNames) == 1 && len(solver.Selector.DNSZones) == 0 {
+			domain = solver.Selector.DNSNames[0]
+		}
+		if len(solver.Selector.DNSZones) == 1 && len(solver.Selector.DNSNames) == 0 {
+			domain = "*." + solver.Selector.DNSZones[0]
+		}
+		if !managedDnsPublicName(strings.TrimPrefix(domain, "*.")) {
+			return false
+		}
+		generated := managedDnsIssuer(NetworkSettings{ManagedDns: []ManagedDnsEntry{{Name: name, Domains: []string{domain}}}}).Spec.ACME.Solvers[0]
+		if !reflect.DeepEqual(solver, generated) {
+			return false
+		}
+	}
+	return true
 }

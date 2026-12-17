@@ -32,7 +32,15 @@ spec:
     type: Recreate
     {{- else }}
     type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
     {{- end }}
+  {{- if and .port (not .sqlite.enabled) }}
+  minReadySeconds: 5
+  {{- else }}
+  minReadySeconds: 0
+  {{- end }}
   progressDeadlineSeconds: 600
   selector:
     matchLabels:
@@ -51,6 +59,11 @@ spec:
         app.kubernetes.io/managed-by: borq
         borq.run/target-id: {{ $.Values.targetID | quote }}
     spec:
+      {{- if and .port (not .sqlite.enabled) }}
+      terminationGracePeriodSeconds: 40
+      {{- else if not .sqlite.enabled }}
+      terminationGracePeriodSeconds: 30
+      {{- end }}
       {{- if .sqlite.enabled }}
       serviceAccountName: {{ .sqlite.account | quote }}
       automountServiceAccountToken: false
@@ -69,6 +82,15 @@ spec:
         - name: {{ .name | quote }}
           image: {{ .image | quote }}
           imagePullPolicy: Always
+          {{- if and .port (not .sqlite.enabled) }}
+          lifecycle:
+            preStop:
+              # Keep serving while endpoint removal reaches proxies.
+              sleep:
+                seconds: 10
+          {{- else }}
+          lifecycle: null
+          {{- end }}
           command: {{ .command | toJson }}
           args: []
           {{- if .sqlite.enabled }}

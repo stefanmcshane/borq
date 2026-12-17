@@ -171,6 +171,6 @@ func (web handler) problem(writer http.ResponseWriter, request *http.Request, er
 	writer.Header().Set("X-Borq-Ui-Version", web.version)
 	writer.WriteHeader(problem.status)
 	if request.Method != http.MethodHead {
-		_ = json.NewEncoder(writer).Encode(appapi.Problem{Message: problem.message})
+		_ = json.NewEncoder(writer).Encode(appapi.Problem{Message: problem.message, DomainSetup: problem.domainSetup})
 	}
 }

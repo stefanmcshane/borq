@@ -170,7 +170,7 @@ func (input componentRun) reconcile(ctx context.Context, definition component) (
 		}
 		input.values.NetworkOperatorTag = tag
 	}
-	if definition.Name == "external-dns" {
+	if isExternalDnsComponent(definition) {
 		owner, err := networkOwnerID(ctx, input.connection)
 		if err != nil {
 			return state, err
@@ -216,7 +216,7 @@ func (input componentRun) reconcile(ctx context.Context, definition component) (
 			return state, fmt.Errorf("configure tailscale proxy resources: %w", err)
 		}
 	}
-	if definition.Name == "tailscale-operator" || definition.Name == "external-dns" {
+	if definition.Name == "tailscale-operator" || isExternalDnsComponent(definition) {
 		credentialCtx, cancel := context.WithTimeout(ctx, input.values.Timeout)
 		defer cancel()
 		if err := refreshNetworkControllerCredentials(credentialCtx, input.connection, definition, input.values.Settings); err != nil {

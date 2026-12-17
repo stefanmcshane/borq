@@ -329,8 +329,7 @@ func TestApplicationEditorRoundTrip(t *testing.T) {
 	assert.Equal(partial.Get("replicas"), "2")
 	assert.Equal(partial.Get("readinessPort"), "8082")
 	assert.Equal(partial.Get("predeployTimeoutSeconds"), "601")
-	assert.Equal(partial["ingressSubdomain"], []string{"new", "api"})
-	assert.Equal(partial["ingressDomain"], []string{"example.com", "example.com"})
+	assert.Equal(partial["ingressHost"], []string{"new.example.com", "api.example.com"})
 	// An empty command explicitly disables a task without discarding its budget.
 	partial.Set("predeployCommand", "")
 	partial.Set("port", "0")
@@ -375,15 +374,15 @@ func TestApplicationRouteDrafts(t *testing.T) {
 	assert.Equal(fields["ingressName"], []string{""})
 	assert.Equal(fields["ingressPath"], []string{"/"})
 	fields.Set("ingressName", "public")
-	fields.Set("ingressSubdomain", "app")
+	fields.Set("ingressHost", "app.example.com")
 	fields.Set("editorAction", "add-ingress")
 	fields = convertApplicationEditor(t, web, fields)
 	assert.Equal(len(fields["ingressName"]), 2)
-	fields["ingressName"][1], fields["ingressSubdomain"][1], fields["ingressPath"][1] = "api", "api", "/v1"
+	fields["ingressName"][1], fields["ingressHost"][1], fields["ingressPath"][1] = "api", "api.example.com", "/v1"
 	fields.Set("removeIngress", "0")
 	fields = convertApplicationEditor(t, web, fields)
 	assert.Equal(fields["ingressName"], []string{"api"})
-	assert.Equal(fields["ingressSubdomain"], []string{"api"})
+	assert.Equal(fields["ingressHost"], []string{"api.example.com"})
 	assert.Equal(fields["ingressPath"], []string{"/v1"})
 	fields.Set("removeIngress", "0")
 	fields = convertApplicationEditor(t, web, fields)
@@ -404,7 +403,7 @@ func TestApplicationRouteDrafts(t *testing.T) {
 	assert.Equal(decodeView[applicationEditorData](t, response, "application-editor").Draft.Name, "new-app")
 	assert.Equal(applicationEditorFields(t, response.Body.String()).Get("name"), "new-app")
 	fields.Set("ingressName", "public")
-	fields.Set("ingressSubdomain", "app")
+	fields.Set("ingressHost", "app.example.com")
 	fields.Set("ingressPath", "/")
 	fields.Set("savedIngress", "public")
 	fields.Set("removeIngress", "0")
@@ -532,8 +531,7 @@ func applicationEditorFields(t *testing.T, source string) url.Values {
 	}
 	for _, ingress := range editor.Ingresses {
 		values.Add("ingressName", ingress.Route.Name)
-		values.Add("ingressSubdomain", ingress.Subdomain)
-		values.Add("ingressDomain", ingress.Domain)
+		values.Add("ingressHost", ingress.Route.Host)
 		values.Add("ingressPath", ingress.Route.Path)
 	}
 	return values

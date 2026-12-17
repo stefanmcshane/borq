@@ -30,8 +30,6 @@ const trimmedFields = new Set([
   "variableName",
   "ingressName",
   "ingressHost",
-  "ingressSubdomain",
-  "ingressDomain",
   "ingressPath",
   "savedIngress",
   "serviceNamespace",

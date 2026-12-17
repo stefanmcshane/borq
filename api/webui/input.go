@@ -15,7 +15,7 @@ func trimFormFields(form url.Values) {
 			"app", "application", "postgres", "spacePocketId", "issuerUrl", "adminUsername", "adminEmail", "storage", "storageClass", "certificateIssuer", "plan", "deployment", "backup", "group",
 			"sourceName", "sourceVersion", "version", "baseVersion", "groupVersion",
 			"environment", "environmentVersion", "environmentChoice", "variableName",
-			"ingressName", "ingressHost", "ingressSubdomain", "ingressDomain", "ingressPath", "savedIngress", "serviceNamespace",
+			"ingressName", "ingressHost", "ingressPath", "savedIngress", "serviceNamespace",
 			"readinessPath", "readinessPort", "readinessPeriodSeconds", "readinessTimeoutSeconds", "readinessFailureThreshold",
 			"startupPath", "startupPort", "startupPeriodSeconds", "startupTimeoutSeconds", "startupFailureThreshold",
 			"predeployTimeoutSeconds", "predeployBackoffLimit", "removeIngress",

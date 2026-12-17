@@ -51,6 +51,11 @@ func reconcileManagement(ctx context.Context, input ManagementInput) (Result, er
 	if err := ensureAdminSecret(ctx, connection, settings.Namespace); err != nil {
 		return Result{}, err
 	}
+	if settings.Network.ManagedDns != nil {
+		if err := pauseLegacyDnsController(ctx, connection, settings.Namespace); err != nil {
+			return Result{}, err
+		}
+	}
 	return reconcileComponents(ctx, componentRun{
 		connection: connection, kubeconfigPath: input.KubeconfigPath, scope: "management", recoverComponents: recovery,
 		values: valuesInput{Settings: settings}, definitions: managementCatalog(settings, input.Upgrade), upgrade: input.Upgrade, upgradeComponents: input.UpgradeComponents,
@@ -143,7 +148,7 @@ func readComponents(ctx context.Context, connection kubernetes.Connection, kubec
 			}
 			input.NetworkOperatorTag = tag
 		}
-		if definition.Name == "external-dns" {
+		if isExternalDnsComponent(definition) {
 			owner, err := networkOwnerID(ctx, connection)
 			if err != nil {
 				return result, err
@@ -242,7 +247,7 @@ func reconcileComponent(ctx context.Context, releases helm.ReleaseManager, defin
 		SkipWait:       definition.Name == "openbao",
 		SharedCrds:     definition.Name == "external-secrets" || definition.Name == "traefik",
 	}
-	if !upgrade && (definition.Name == "tailscale-operator" || definition.Name == "external-dns" || definition.Name == "traefik" || definition.Name == "alloy") {
+	if !upgrade && (definition.Name == "tailscale-operator" || isExternalDnsComponent(definition) || definition.Name == "traefik" || definition.Name == "cert-manager" || definition.Name == "alloy") {
 		inspection, err := releases.InspectWithValues(ctx, release)
 		if err != nil {
 			return state, fmt.Errorf("inspect %s component settings: %w", definition.Name, err)

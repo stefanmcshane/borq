@@ -538,7 +538,14 @@ using cert-manager's built-in Cloudflare DNS01 solver and management-only Extern
 Cloudflare credentials stay in management. Separate clusters select their existing
 certificate issuer per space and supply their own provider credentials; there is no
 Borq DNS01 webhook or broker.
-See [management networking](docs/networking.md) for bootstrap credentials and domains.
+Set `network.managementHostname` to identify Borq explicitly. Add named
+`network.managedDns` entries for exact hostnames and wildcard names across
+Cloudflare zones. Apps submit the full hostname in `ingresses[].host`; the API
+and MCP `GetApplicationRoutePolicy` operation returns domain suggestions and
+setup guidance for a supplied `hostname`. Manually configured DNS remains
+separate from the records Borq manages.
+See [management networking](docs/networking.md#configure-multiple-managed-domains)
+for configuration, credential handling, and tunnel account restrictions.
 With networking disabled, configure an appropriate ClusterIssuer and DNS separately.
 The Borq server needs read access to Certificates and TLS Secrets in managed namespaces
 to observe HTTPS readiness; it does not own or save those controller-generated resources.

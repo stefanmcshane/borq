@@ -63,6 +63,10 @@ test-queries: ## Verify scoped raw telemetry queries and their API, MCP, CLI and
 test-queries-live: ## Verify raw aggregation and namespace isolation against disposable Loki and Prometheus containers.
 	$(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./foundations/observability -run '^TestTelemetryQueryStores$$' -count=1 -v -timeout=2m $(ARGS)
 
+.PHONY: test-app-rollout
+test-app-rollout: ## Verify uninterrupted HTTP traffic during two-replica rollouts through real Borq Traefik.
+	BORQ_KUBECONFIG="$(DEV_KUBECONFIG_PATH)" $(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/apps -run '^TestApplicationRolloutIntegration$$' -v -count=1 -timeout=5m $(ARGS)
+
 .PHONY: test-app-ingress-migration
 test-app-ingress-migration: ## Verify Ingress retirement after real Gateway acceptance and certificate issuance on disposable K3s.
 	$(GO_TEST_ENV) $(BORQ_GO) test -tags=integration ./business/server/apps -run '^TestApplicationIngressMigrationIntegration$$' -v -count=1 -timeout=8m $(ARGS)

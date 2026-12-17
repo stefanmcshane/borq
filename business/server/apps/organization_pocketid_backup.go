@@ -118,9 +118,15 @@ func (manager Manager) installPocketId(ctx context.Context, stored organizationP
 	if err != nil {
 		return platform.PocketIdInput{}, nil, err
 	}
+	issuerAddress, err := url.Parse(stored.Status.IssuerURL)
+	if err != nil {
+		return platform.PocketIdInput{}, nil, errors.New("Pocket ID has an invalid public hostname")
+	}
+	_, managedDns := settings.Network.ManagedDnsForHost(issuerAddress.Hostname())
 	deployment := platform.PocketIdInput{Connection: connection, Namespace: settings.Namespace, InstanceID: stored.ID, IssuerURL: stored.Status.IssuerURL, StorageClass: settings.StorageClass,
 		RequireExistingStorage: stored.Status.State == "ready",
-		Tunnel:                 settings.Network.Cloudflare != nil && settings.Network.Cloudflare.ExposureMode() == "tunnel",
+		Tunnel:                 managedDns && settings.Network.Cloudflare != nil && settings.Network.Cloudflare.ExposureMode() == "tunnel",
+		ManagedDns:             managedDns && (settings.Network.ManagedDns != nil || settings.Network.ManagementHostname != ""),
 		ArchiveKey:             sqliteworkload.ArchiveKey{Identity: credentials["ageIdentity"], Recipient: credentials["ageRecipient"]},
 		EncryptionKey:          credentials["encryptionKey"], ApiKey: credentials["apiKey"], ClusterIssuer: stored.Status.CertificateIssuer, BackupCredentials: backupCredentials, Values: values, Environment: environment, Bootstrapping: stored.Status.State != "ready"}
 	if _, err := platform.InstallPocketId(ctx, deployment); err != nil {

@@ -667,11 +667,11 @@ func (manager Manager) Plan(ctx context.Context, input PlanInput) (Plan, error) 
 	if err != nil {
 		return Plan{}, err
 	}
-	tunnelDomain, err := manager.applicationTunnelDomain(ctx, stored.Space)
+	publicScope, err := manager.applicationPublicRouteScope(ctx, stored.Space)
 	if err != nil {
 		return Plan{}, err
 	}
-	rendered, err := renderWithEnv(configuration, stored.Space.Namespace, stored.Space.ID, id, stored.Space.CertificateIssuer, envSnapshots(secrets), ResourceScope{Organization: stored.Space.Organization, Space: stored.Space.Name, Cluster: stored.Space.Cluster, tunnelDomain: tunnelDomain}, predeployApps, sqliteStorage)
+	rendered, err := renderWithEnv(configuration, stored.Space.Namespace, stored.Space.ID, id, stored.Space.CertificateIssuer, envSnapshots(secrets), publicScope, predeployApps, sqliteStorage)
 	if err != nil {
 		return Plan{}, fmt.Errorf("render apps: %w", err)
 	}

@@ -28,7 +28,7 @@ func TestRenderExample(t *testing.T) {
 	assert.NoErr(err)
 	rendered, err := Render(configuration, "borq-shop", "env-shop-prod")
 	assert.NoErr(err)
-	assert.Equal(rendered.RendererVersion, "0.14.0")
+	assert.Equal(rendered.RendererVersion, "0.14.1")
 	assert.Equal(rendered.Values["namespace"], "borq-shop")
 	assert.Equal(rendered.Values["targetID"], "env-shop-prod")
 	assert.Equal(len(rendered.Manifests), 7)
@@ -40,12 +40,17 @@ func TestRenderExample(t *testing.T) {
 	}
 	frontend := decodeResource[appsv1.Deployment](t, findManifest(t, rendered, "Deployment", "frontend"))
 	assert.Equal(frontend.Spec.Strategy.Type, appsv1.RollingUpdateDeploymentStrategyType)
+	assert.Equal(frontend.Spec.Strategy.RollingUpdate.MaxUnavailable.IntVal, int32(0))
+	assert.Equal(frontend.Spec.Strategy.RollingUpdate.MaxSurge.IntVal, int32(1))
+	assert.Equal(frontend.Spec.MinReadySeconds, int32(5))
+	assert.Equal(*frontend.Spec.Template.Spec.TerminationGracePeriodSeconds, int64(40))
 	assert.Equal(*frontend.Spec.Replicas, int32(1))
 	assert.Equal(frontend.Spec.Selector.MatchLabels["borq.run/target-id"], "env-shop-prod")
 	assert.Equal(frontend.Spec.Template.Labels["app.kubernetes.io/name"], "frontend")
 	assert.Equal(frontend.Spec.Template.Labels["borq.run/logs"], "true")
 	assert.Equal(frontend.Spec.Template.Labels["borq.run/metrics"], "true")
 	container := frontend.Spec.Template.Spec.Containers[0]
+	assert.Equal(container.Lifecycle.PreStop.Sleep.Seconds, int64(10))
 	assert.Equal(container.Image, "nginx:1.27.5")
 	assert.Equal(container.Ports[0].ContainerPort, int32(80))
 	assert.Equal(container.ReadinessProbe.HTTPGet.Path, "/")
@@ -183,11 +188,16 @@ func TestRenderWorker(t *testing.T) {
 	container := deployment.Spec.Template.Spec.Containers[0]
 	assert.True(container.ReadinessProbe == nil)
 	assert.True(container.StartupProbe == nil)
+	assert.True(container.Lifecycle == nil)
+	assert.Equal(deployment.Spec.MinReadySeconds, int32(0))
+	assert.Equal(*deployment.Spec.Template.Spec.TerminationGracePeriodSeconds, int64(30))
 	assert.Equal(len(container.Ports), 0)
 	containers, found, err := unstructured.NestedSlice(rendered.Manifests[0], "spec", "template", "spec", "containers")
 	assert.NoErr(err)
 	assert.True(found)
 	managed := containers[0].(map[string]any)
+	_, clearsLifecycle := managed["lifecycle"]
+	assert.True(clearsLifecycle)
 	for _, key := range []string{"env", "command", "args", "ports"} {
 		assert.Equal(managed[key], []any{})
 	}

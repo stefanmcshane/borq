@@ -82,6 +82,11 @@ type destroyObject struct {
 	resource schema.GroupVersionResource
 	object   unstructured.Unstructured
 }
+
+type destroyDnsConnection struct {
+	provider cloudflare.Client
+	input    cloudflare.DnsCleanupInput
+}
 type destroyState struct {
 	client                   dynamic.Interface
 	namespace                string
@@ -94,6 +99,9 @@ type destroyState struct {
 	tunnel                   cloudflare.Tunnel
 	owner, domain            string
 	externalDns              *destroyObject // The optional controller is quiesced, then restored after all DNS sources are gone.
+	managedDnsControllers    []destroyObject
+	dnsConnections           []destroyDnsConnection
+	tunnelHosts              []string
 	tunnelState              *destroyObject // The receipt survives errors and is removed only after verified provider deletion.
 }
 
@@ -149,6 +157,22 @@ func DestroyManagementResources(ctx context.Context, input ManagementDestroyInpu
 			return result, err
 		}
 	}
+	for index := range state.managedDnsControllers {
+		if err := state.scale(ctx, &state.managedDnsControllers[index], 0, true); err != nil {
+			return result, err
+		}
+	}
+	for _, connection := range state.dnsConnections {
+		connection.input.Confirm = true
+		if _, err := connection.provider.CleanupExternalDns(ctx, connection.input); err != nil {
+			return result, fmt.Errorf("DNS cleanup stopped; network credentials and receipts remain for retry: %w", err)
+		}
+	}
+	if len(state.tunnelHosts) > 0 && state.tunnel.ID != "" {
+		if err := state.dns.CleanupTunnelHosts(ctx, state.tunnel, state.owner, state.namespace, state.tunnelHosts, true); err != nil {
+			return result, fmt.Errorf("tunnel cleanup stopped; its receipt remains for retry: %w", err)
+		}
+	}
 	if state.domain != "" {
 		state.dnsInput.Confirm = true
 		if _, err := state.dns.CleanupExternalDns(ctx, state.dnsInput); err != nil {
@@ -179,6 +203,17 @@ func DestroyManagementResources(ctx context.Context, input ManagementDestroyInpu
 			}
 		}
 		if err := state.scale(ctx, state.externalDns, desired, false); err != nil {
+			return result, err
+		}
+	}
+	for index := range state.managedDnsControllers {
+		controller := &state.managedDnsControllers[index]
+		replicas, found, _ := unstructured.NestedString(controller.object.Object, "metadata", "annotations", "borq.run/destroy-replicas")
+		desired := int64(1)
+		if found && json.Unmarshal([]byte(replicas), &desired) != nil {
+			return result, errors.New("saved ExternalDNS replica count is invalid; controller remains stopped")
+		}
+		if err := state.scale(ctx, controller, desired, false); err != nil {
 			return result, err
 		}
 	}
@@ -361,6 +396,10 @@ func prepareDestroy(ctx context.Context, request ManagementDestroyInput, accepte
 		}
 		state.externalDns = nil
 		return state, result, nil
+	}
+	if network.ManagedDns != nil || network.ManagementHostname != "" {
+		err := state.prepareManagedDnsDestroy(ctx, &result, network, tunnelState, tunnelErr, targets)
+		return state, result, err
 	}
 	hasConnector := slices.ContainsFunc(state.objects, func(item destroyObject) bool {
 		return item.resource.Resource == "deployments" && item.object.GetName() == "borq-cloudflared"

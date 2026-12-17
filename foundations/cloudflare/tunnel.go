@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // Tunnel identifies an account-owned connector without serializing its run token.
@@ -116,8 +120,26 @@ func (client Client) ConfigureTunnel(ctx context.Context, tunnel Tunnel, domain 
 	if !validID(tunnel.AccountID) || !validTunnelID(tunnel.ID) || len(strings.Split(domain, ".")) < 2 || canonicalName(domain) != domain || strings.ContainsAny(domain, "/* :\t\r\n") {
 		return errors.New("invalid Cloudflare tunnel route")
 	}
+	return client.ConfigureTunnelHosts(ctx, tunnel, []string{"*." + domain})
+}
+
+// ConfigureTunnelHosts forwards only the installation's explicitly configured hostnames.
+func (client Client) ConfigureTunnelHosts(ctx context.Context, tunnel Tunnel, hostnames []string) error {
+	if !validID(tunnel.AccountID) || !validTunnelID(tunnel.ID) || len(hostnames) == 0 {
+		return errors.New("invalid Cloudflare tunnel route")
+	}
+	hostnames = slices.Clone(hostnames)
+	slices.Sort(hostnames)
+	hostnames = slices.Compact(hostnames)
 	desired := tunnelConfiguration{}
-	desired.Config.Ingress = []tunnelRoute{{Hostname: "*." + domain, Service: "http://borq-traefik.borq-system.svc.cluster.local:80"}, {Service: "http_status:404"}}
+	for _, hostname := range hostnames {
+		base := strings.TrimPrefix(hostname, "*.")
+		if canonicalName(hostname) != hostname || len(validation.IsDNS1123Subdomain(base)) != 0 || !strings.Contains(base, ".") || net.ParseIP(base) != nil {
+			return errors.New("invalid Cloudflare tunnel route")
+		}
+		desired.Config.Ingress = append(desired.Config.Ingress, tunnelRoute{Hostname: hostname, Service: "http://borq-traefik.borq-system.svc.cluster.local:80"})
+	}
+	desired.Config.Ingress = append(desired.Config.Ingress, tunnelRoute{Service: "http_status:404"})
 	path := "/accounts/" + tunnel.AccountID + "/cfd_tunnel/" + tunnel.ID + "/configurations"
 	var result response
 	if err := client.exchangePath(ctx, http.MethodGet, path, nil, &result); err != nil {
@@ -140,6 +162,24 @@ func (client Client) ConfigureTunnel(ctx context.Context, tunnel Tunnel, domain 
 		return nil
 	}
 	return client.exchangePath(ctx, http.MethodPut, path, desired, &result)
+}
+
+// ZoneAccountID reads the account that owns the configured zone without changing it.
+func (client Client) ZoneAccountID(ctx context.Context) (string, error) {
+	var result response
+	if err := client.exchange(ctx, http.MethodGet, "", nil, &result); err != nil {
+		return "", err
+	}
+	var zone struct {
+		ID      string `json:"id"`
+		Account struct {
+			ID string `json:"id"`
+		} `json:"account"`
+	}
+	if json.Unmarshal(result.Result, &zone) != nil || zone.ID != client.zoneID || !validID(zone.Account.ID) {
+		return "", errors.New("Cloudflare zone has no valid account")
+	}
+	return zone.Account.ID, nil
 }
 
 // TunnelToken retrieves a tunnel-specific run credential; API errors never expose it.

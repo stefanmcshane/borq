@@ -19,6 +19,9 @@ const managementPublicRouteName = "borq-management-public"
 // ManagementPublicHostname names this installation's Borq server within its
 // configured public suffix. Incomplete or private-only settings have no public name.
 func ManagementPublicHostname(settings Settings) string {
+	if settings.Network.ManagementHostname != "" {
+		return settings.Network.ManagementHostname
+	}
 	if settings.BorqPublicURL != "" {
 		address, err := url.Parse(settings.BorqPublicURL)
 		if err == nil {
@@ -98,6 +101,9 @@ func managementPublicResources(settings Settings) []ctrlclient.Object {
 	metadata.Labels["borq.run/management-cluster"] = settings.ClusterName
 	certificateMetadata := *metadata.DeepCopy()
 	certificateMetadata.Name += "-tls"
+	if _, managed := settings.Network.ManagedDnsForHost(string(hostname)); managed {
+		certificateMetadata.Labels["borq.run/managed-dns"] = "true"
+	}
 	certificate := &certmanagerv1.Certificate{ObjectMeta: certificateMetadata, Spec: certmanagerv1.CertificateSpec{
 		SecretName: certificateMetadata.Name, DNSNames: []string{string(hostname)},
 		IssuerRef:      cmmeta.ObjectReference{Name: CloudflareCertificateIssuer, Kind: "ClusterIssuer"},

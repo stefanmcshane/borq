@@ -5,6 +5,7 @@ import (
 	"embed"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,8 @@ type valuesInput struct {
 	ClusterID          string
 	NetworkOperatorTag string
 	NetworkOwner       string
+	ManagedDns         ManagedDnsEntry
+	ManagedDnsPattern  string
 }
 
 func normalizeSettings(settings Settings) (Settings, error) {
@@ -118,7 +121,13 @@ func managementServiceCatalog(settings Settings, upgrade bool) []component {
 			}
 		}
 	}
-	if settings.Network.Cloudflare != nil {
+	if settings.Network.ManagedDns != nil {
+		for _, entry := range settings.Network.ManagedDns {
+			definition := externalDnsComponent()
+			definition.Name += "-" + entry.Name
+			components = append(components, definition)
+		}
+	} else if settings.Network.Cloudflare != nil && settings.Network.Cloudflare.ZoneID != "" {
 		components = append(components, externalDnsComponent())
 	}
 	return orderedComponents(overrideComponents(components, settings.Components), upgrade)
@@ -165,6 +174,22 @@ func orderedComponents(components []component, upgrade bool) []component {
 
 func renderComponentValues(definition component, input valuesInput) (map[string]any, error) {
 	input.Namespace = definition.namespace(input.Namespace)
+	if isExternalDnsComponent(definition) && definition.Name != "external-dns" {
+		for _, entry := range input.Network.ManagedDns {
+			if definition.Name == "external-dns-"+entry.Name {
+				input.ManagedDns = entry
+				patterns := make([]string, 0, len(entry.Domains))
+				for _, domain := range entry.Domains {
+					pattern := regexp.QuoteMeta(domain)
+					if strings.HasPrefix(domain, "*.") {
+						pattern = `(\*|[^.]+)\.` + regexp.QuoteMeta(strings.TrimPrefix(domain, "*."))
+					}
+					patterns = append(patterns, pattern)
+				}
+				input.ManagedDnsPattern = "^(" + strings.Join(patterns, "|") + ")$"
+			}
+		}
+	}
 	if input.NetworkOperatorTag == "" && input.Network.Tailscale != nil {
 		input.NetworkOperatorTag = input.Network.Tailscale.OperatorTag
 		if input.ClusterID == "" {
@@ -233,4 +258,8 @@ func tailscaleComponent() component {
 
 func externalDnsComponent() component {
 	return component{Name: "external-dns", Description: "Publishes management-authorized DNS records to Cloudflare.", Chart: "external-dns", Repository: "https://kubernetes-sigs.github.io/external-dns/", Version: "1.23.0", Values: "external-dns.yaml", InstallOrder: 90, UpgradeOrder: 90}
+}
+
+func isExternalDnsComponent(definition component) bool {
+	return definition.Values == "external-dns.yaml"
 }
