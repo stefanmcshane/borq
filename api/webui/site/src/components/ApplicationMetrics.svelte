@@ -1,14 +1,9 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import UsageChart from "./UsageChart.svelte";
   import { requestButton } from "../lib/actions";
-  import { truth, variant } from "../lib/format";
+  import { truth } from "../lib/format";
   import type { applicationPanelData } from "../lib/models";
   export let data: applicationPanelData;
-  let selectedPath = "";
-  $: pathChart =
-    data.Network.Paths.find((path) => path.Path === selectedPath) ??
-    data.Network.Paths[0];
 </script>
 
 <div
@@ -38,35 +33,22 @@
           emptyMessage="No Traefik requests recorded in this range."
         />
         <UsageChart
-          data={pathChart?.Chart ?? data.Network.Requests}
-          emptyMessage="No URL path samples collected in this range."
-        >
-          <svelte:fragment slot="controls">
-            {#if data.Network.Paths.length > 0}
-              <label class="form-grid">
-                <span>URL path</span>
-                <select
-                  class="select"
-                  aria-label="Request URL path"
-                  value={pathChart?.Path}
-                  on:change={async (event) => {
-                    selectedPath = event.currentTarget.value;
-                    await tick();
-                    document.dispatchEvent(new CustomEvent("borq:render"));
-                  }}
-                >
-                  {#each data.Network.Paths as path}
-                    <option value={path.Path}>{path.Path}</option>
-                  {/each}
-                </select>
-              </label>
-            {/if}
-          </svelte:fragment>
-        </UsageChart>
+          data={data.Network.Requests}
+          series={data.Network.Paths}
+          seriesLabel="URL paths"
+          filterLabel="Filter URL paths"
+          summaryLabel="top paths"
+          intervalMinutes={data.Network.IntervalMinutes}
+          emptyMessage="No URL path samples to plot in this range."
+        />
         <UsageChart
           data={data.Network.Status}
           series={data.Network.Statuses}
-          emptyMessage="No response codes recorded in this range."
+          seriesLabel="Response codes"
+          seriesPrefix="HTTP "
+          summaryLabel="all codes"
+          intervalMinutes={data.Network.IntervalMinutes}
+          emptyMessage="No response-code samples to plot in this range."
         />
       {/if}
     </div>
@@ -75,14 +57,12 @@
           {data.Network.Notice}
         </p>{/if}
       <p class="field-help chart-footnote">
-        Network latency is the mean request duration measured by Traefik,
-        including application processing. Requests per path shows up to 20
-        busiest individual URL paths, excluding query strings. Response codes
-        sum all app routes; legend counts estimate requests in the selected
-        range. Click a code to isolate it; Ctrl/Cmd-click to select multiple.
-        Hover or focus a code to highlight it. Traffic rates use the same
-        averaging window as CPU. Traffic covers the current public routes. No
-        traffic leaves gaps in latency.
+        Each traffic point estimates requests over the preceding {data.Network
+          .IntervalMinutes} minutes. Legend totals cover the selected time range
+        across the app’s current public routes. The path chart shows the 20
+        busiest paths without query strings.
+        Click a path or code to isolate it. Use Ctrl/Cmd-click to select
+        multiple. Latency includes application processing.
       </p>
     {/if}
     {#if data.Endpoint !== "/api/ui/space"}<p class="field-help chart-legend">

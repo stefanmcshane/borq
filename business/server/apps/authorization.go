@@ -145,6 +145,18 @@ type apiTokenRecord struct {
 	ExpiresAt       time.Time         `json:"expiresAt"`
 }
 
+func (stored apiTokenRecord) write(key string, revision int64) (sqlite.Write, error) {
+	stored.CreatedAt = stored.CreatedAt.UTC()
+	stored.ExpiresAt = stored.ExpiresAt.UTC()
+	stored.Login.ExpiresAt = stored.Login.ExpiresAt.UTC()
+	if stored.Renewal != nil {
+		renewal := *stored.Renewal
+		renewal.ExpiresAt = renewal.ExpiresAt.UTC()
+		stored.Renewal = &renewal
+	}
+	return documentWrite("api-token", key, stored, revision)
+}
+
 type CreateApiTokenInput struct {
 	// ProviderRefresh and ProviderNonce bind offline access to the verified OIDC sign-in.
 	ProviderRefresh string `json:"-"`
@@ -195,9 +207,10 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 			return ApiToken{}, err
 		}
 	}
-	expires := time.Now().Add(time.Duration(input.ExpiresInSeconds) * time.Second)
+	now := time.Now().UTC()
+	expires := now.Add(time.Duration(input.ExpiresInSeconds) * time.Second)
 	if expires.After(principal.Login.ExpiresAt) {
-		expires = principal.Login.ExpiresAt
+		expires = principal.Login.ExpiresAt.UTC()
 	}
 	if principal.oauthResource != "" {
 		// A delegated token must stay within the client's audience and approved grants.
@@ -222,7 +235,7 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 	digest := sha256.Sum256([]byte(value))
 	stored := apiTokenRecord{
 		OAuthResource: input.OAuthResource, OAuthClientID: input.OAuthClientID, PermissionLimit: slices.Clone(input.PermissionLimit),
-		Name: input.Name, CreatedAt: time.Now(), Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires,
+		Name: input.Name, CreatedAt: now, Login: principal.Login, Permissions: slices.Clone(input.Permissions), ExpiresAt: expires,
 	}
 	result := ApiToken{Token: value, ExpiresAt: expires}
 	key := hex.EncodeToString(digest[:])
@@ -239,7 +252,7 @@ func (manager Manager) CreateApiToken(ctx context.Context, input CreateApiTokenI
 			return ApiToken{}, err
 		}
 	}
-	write, err := documentWrite("api-token", key, stored, 0)
+	write, err := stored.write(key, 0)
 	if err != nil {
 		return ApiToken{}, err
 	}

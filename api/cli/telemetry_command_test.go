@@ -36,7 +36,7 @@ func TestTelemetryQueryCli(t *testing.T) {
 	t.Cleanup(server.Close)
 	_, _, err := runConfiguredApplicationCommand("config", "set", "--profile", "telemetry", "--api-url", server.URL, "--organization", "team", "--space", "dev")
 	assert.NoErr(err)
-	output, _, err := runConfiguredApplicationCommand("logs", "query", `sum(count_over_time({borq_app="web"}[168h]))`, "--instant", "--end", "2026-10-01T12:00:00Z", "--profile", "telemetry")
+	output, _, err := runConfiguredApplicationCommand("logs", "query", `sum(count_over_time({borq_app="web"}[168h]))`, "--instant", "--end", "2026-10-01T17:30:00+05:30", "--profile", "telemetry")
 	assert.NoErr(err)
 	var result appapi.TelemetryQueryResult
 	assert.NoErr(json.Unmarshal([]byte(output), &result))
@@ -44,6 +44,7 @@ func TestTelemetryQueryCli(t *testing.T) {
 	assert.True(strings.Contains(output, `"42"`))
 	assert.True(bodies[0].Instant != nil && *bodies[0].Instant)
 	assert.True(bodies[0].Start == nil && bodies[0].StepSeconds == nil)
+	assert.Equal(bodies[0].End.Format(time.RFC3339), "2026-10-01T12:00:00Z")
 	_, _, err = runConfiguredApplicationCommand("metrics", "query", "up", "--since", "168h", "--step", "5m", "--organization", "other", "--space", "preview", "--profile", "telemetry")
 	assert.NoErr(err)
 	assert.Equal(bodies[1].End.Sub(*bodies[1].Start), 168*time.Hour)

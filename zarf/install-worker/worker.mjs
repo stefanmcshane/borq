@@ -25,9 +25,10 @@ export default {
     }
 
     const versions = url.searchParams.getAll("version");
-    const version = versions[0] ?? null;
+    const [requestedVersion = "latest"] = versions;
+    const version = requestedVersion === "latest" ? null : requestedVersion;
     if (versions.length > 1 || (version !== null && !versionPattern.test(version))) {
-      return problem("Specify one release tag, for example ?version=v0.2.2-rc.4.", 400);
+      return problem("Specify one version: ?version=latest or a release tag such as ?version=v0.2.2-rc.4.", 400);
     }
 
     try {

@@ -68,11 +68,11 @@ func (client Client) Evaluate(ctx context.Context, input ExpressionInput) (Expre
 	parameters := url.Values{"query": {input.Query}}
 	if input.Instant {
 		path += "query"
-		parameters.Set("time", input.End.Format(time.RFC3339Nano))
+		parameters.Set("time", input.End.UTC().Format(time.RFC3339Nano))
 	} else {
 		path += "query_range"
-		parameters.Set("start", input.Start.Format(time.RFC3339Nano))
-		parameters.Set("end", input.End.Format(time.RFC3339Nano))
+		parameters.Set("start", input.Start.UTC().Format(time.RFC3339Nano))
+		parameters.Set("end", input.End.UTC().Format(time.RFC3339Nano))
 		parameters.Set("step", strconv.FormatFloat(input.Step.Seconds(), 'f', -1, 64))
 	}
 	if input.Language == "logql" {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 
 // Browser policy permits real signed organization login and provider logout while
 // keeping recovery credentials on Borq, even when the provider is unavailable.
@@ -9,6 +11,9 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
   const loginPage = await context.newPage();
   loginPage.setDefaultTimeout(10000);
   const providerOrigin = new URL(issuer).origin;
+  const cliCallback = createServer((_request, response) =>
+    response.end("Approved"),
+  );
   const signIn = async () => {
     await loginPage.goto(origin + "/login");
     await loginPage.waitForFunction(() =>
@@ -71,7 +76,11 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
       await loginPage.locator("html").getAttribute("data-theme"),
       "light",
     );
-    const callback = "http://127.0.0.1:49321/callback";
+    cliCallback.listen(0, "127.0.0.1");
+    await once(cliCallback, "listening");
+    const callbackAddress = cliCallback.address();
+    assert.ok(callbackAddress && typeof callbackAddress !== "string");
+    const callback = `http://127.0.0.1:${callbackAddress.port}/callback`;
     const verifier = randomBytes(32).toString("base64url");
     const consent = new URL("/api/auth/oauth/authorize", origin);
     consent.search = new URLSearchParams({
@@ -113,9 +122,6 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
       lightSurface,
     );
     await appRead.check();
-    await loginPage.route(callback + "**", (route) =>
-      route.fulfill({ status: 200, body: "Approved" }),
-    );
     await loginPage.getByRole("button", { name: "Allow access" }).click();
     await loginPage.waitForURL(
       (url) =>
@@ -414,6 +420,8 @@ export async function verifyOrganizationSignIn({ page, origin, issuer }) {
     assert.equal(recoveryPage.url(), origin + "/login/admin");
   } finally {
     await context.close();
+    if (cliCallback.listening)
+      await new Promise((resolve) => cliCallback.close(resolve));
   }
 }
 

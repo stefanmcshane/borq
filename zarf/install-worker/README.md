@@ -6,14 +6,20 @@ After deploying this Worker, install the latest stable release with:
 curl -fsSL https://install.borq.io | sh
 ```
 
+You can also request the latest stable release explicitly.
+
+```sh
+curl -fsSL 'https://install.borq.io?version=latest' | sh
+```
+
 Select an exact published tag, including a prerelease, with:
 
 ```sh
 curl -fsSL 'https://install.borq.io?version=v0.2.2-rc.4' | sh
 ```
 
-Without `version`, the Worker uses GitHub's latest release endpoint, which
-excludes drafts and prereleases.
+Omitting `version` or setting `version=latest` uses GitHub's latest release
+endpoint, which excludes drafts and prereleases.
 An unknown tag or an unavailable stable release returns an error.
 
 The script downloads the matching archive and `checksums.txt` from

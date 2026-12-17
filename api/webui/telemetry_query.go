@@ -21,6 +21,12 @@ func (web handler) telemetryQuery(writer http.ResponseWriter, request *http.Requ
 		web.problem(writer, request, apiProblem{status: http.StatusBadRequest, message: "Provide an organization, space, query and kind (logs or metrics)."})
 		return
 	}
+	if input.Query.Start != nil {
+		*input.Query.Start = input.Query.Start.UTC()
+	}
+	if input.Query.End != nil {
+		*input.Query.End = input.Query.End.UTC()
+	}
 	path := "/api/v1/organizations/" + url.PathEscape(input.Organization) + "/spaces/" + url.PathEscape(input.Space) + "/" + input.Kind + "/query"
 	result, err := requestApi[appapi.TelemetryQueryResult](request.Context(), web.api, http.MethodPost, path, input.Query)
 	if err != nil {

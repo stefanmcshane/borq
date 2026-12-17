@@ -68,10 +68,10 @@ func TestTelemetryQueryHttp(t *testing.T) {
 		return response
 	}
 	for _, test := range []struct{ kind, body, path, resultType string }{
-		{"logs", `{"query":"sum(count_over_time({borq_app=\"web\"} | json | msg=\"syllabus.print\" | __error__=\"\" [168h]))","instant":true,"end":"2026-10-01T12:00:00Z"}`, "/loki/api/v1/query", "vector"},
+		{"logs", `{"query":"sum(count_over_time({borq_app=\"web\"} | json | msg=\"syllabus.print\" | __error__=\"\" [168h]))","instant":true,"end":"2026-10-01T17:30:00+05:30"}`, "/loki/api/v1/query", "vector"},
 		{"logs", `{"query":"{} | json","start":"2026-09-24T12:00:00Z","end":"2026-10-01T12:00:00Z","limit":1000}`, "/loki/api/v1/query_range", "streams"},
 		{"metrics", `{"query":"sum(rate(container_cpu_usage_seconds_total[5m]))","instant":true,"end":"2026-10-01T12:00:00Z"}`, "/api/v1/query", "vector"},
-		{"metrics", `{"query":"container_memory_working_set_bytes","start":"2026-09-24T12:00:00Z","end":"2026-10-01T12:00:00Z","stepSeconds":300}`, "/api/v1/query_range", "matrix"},
+		{"metrics", `{"query":"container_memory_working_set_bytes","start":"2026-09-24T17:30:00+05:30","end":"2026-10-01T17:30:00+05:30","stepSeconds":300}`, "/api/v1/query_range", "matrix"},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			assert := is.New(t)
@@ -95,6 +95,8 @@ func TestTelemetryQueryHttp(t *testing.T) {
 				assert.NoErr(err)
 				end, err := time.Parse(time.RFC3339, query.values.Get("end"))
 				assert.NoErr(err)
+				assert.Equal(start.Location(), time.UTC)
+				assert.Equal(end.Location(), time.UTC)
 				assert.Equal(end.Sub(start), 168*time.Hour)
 				assert.True(query.values.Get("step") != "")
 			}

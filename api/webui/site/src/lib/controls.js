@@ -407,12 +407,9 @@ export function initializeControls() {
             )
             .forEach((item) => {
               lines.push(
-                (item.dataset.series
-                  ? "HTTP " + item.dataset.series + " · "
-                  : "") +
+                (item.dataset.series ? item.dataset.series + " · " : "") +
                   item.dataset.value +
-                  " " +
-                  stage.dataset.unit,
+                  (stage.dataset.unit ? " " + stage.dataset.unit : ""),
               );
             });
         } else if (nearby.length) lines.push(nearby[0].dataset.time);
@@ -554,8 +551,6 @@ export function initializeControls() {
   }
 
   initializeUsageCharts();
-
-  listen("borq:render", initializeUsageCharts);
 
   listen("borq:render", initializeUsageCharts);
 

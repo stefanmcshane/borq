@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/matryer/is"
 	"github.com/stefanmcshane/borq/api/appapi"
@@ -31,6 +32,7 @@ func TestTelemetryQueryUi(t *testing.T) {
 		assert.NoErr(json.NewDecoder(request.Body).Decode(&query))
 		assert.Equal(query.Query, "vector(42)")
 		assert.True(query.Instant != nil && *query.Instant)
+		assert.Equal(query.End.Format(time.RFC3339), "2026-10-01T12:00:00Z")
 		_, _ = writer.Write([]byte(`{"resultType":"vector","result":[{"metric":{},"value":[1790812800,"42"]}]}`))
 	})
 	web, err := NewHandler(api)
@@ -44,7 +46,7 @@ func TestTelemetryQueryUi(t *testing.T) {
 		{"metrics", "forbidden", false, http.StatusForbidden}, {"other", "dev", false, http.StatusBadRequest},
 		{"logs", "dev", true, http.StatusForbidden},
 	} {
-		body := `{"organization":"team","space":"` + test.space + `","kind":"` + test.kind + `","query":{"query":"vector(42)","instant":true}}`
+		body := `{"organization":"team","space":"` + test.space + `","kind":"` + test.kind + `","query":{"query":"vector(42)","instant":true,"end":"2026-10-01T17:30:00+05:30"}}`
 		request := httptest.NewRequest(http.MethodPost, "http://borq.test/api/ui/telemetry-query", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		if test.crossOrigin {

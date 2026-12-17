@@ -2208,11 +2208,15 @@ components:
     PathMetrics:
       type: object
       additionalProperties: false
-      required: [path, requestsPerSecond]
+      required: [path, totalRequests, requestsPerSecond]
       properties:
         path:
           type: string
           description: Individual requested URL path without query parameters.
+        totalRequests:
+          type: number
+          format: double
+          description: Estimated request count in the selected range, accounting for counter resets.
         requestsPerSecond:
           type: array
           items:

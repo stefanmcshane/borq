@@ -72,7 +72,7 @@ func (manager Manager) ListApiTokens(ctx context.Context) ([]ApiTokenSummary, er
 		if name == "" {
 			name = "User token"
 		}
-		tokens = append(tokens, ApiTokenSummary{OAuthClientID: stored.OAuthClientID, Revision: record.Revision, PermissionLimit: stored.PermissionLimit, ID: record.Key, Name: name, Permissions: stored.Permissions, CreatedAt: stored.CreatedAt, ExpiresAt: stored.grantExpiry()})
+		tokens = append(tokens, ApiTokenSummary{OAuthClientID: stored.OAuthClientID, Revision: record.Revision, PermissionLimit: stored.PermissionLimit, ID: record.Key, Name: name, Permissions: stored.Permissions, CreatedAt: stored.CreatedAt.UTC(), ExpiresAt: stored.grantExpiry().UTC()})
 	}
 	slices.SortFunc(tokens, func(left, right ApiTokenSummary) int {
 		if order := right.CreatedAt.Compare(left.CreatedAt); order != 0 {
@@ -137,7 +137,7 @@ func (manager Manager) UpdateApiTokenPermissions(ctx context.Context, id string,
 		}
 	}
 	stored.Permissions = append([]Permission{}, permissions...)
-	write, err := documentWrite("api-token", id, stored, revision)
+	write, err := stored.write(id, revision)
 	if err != nil {
 		return err
 	}

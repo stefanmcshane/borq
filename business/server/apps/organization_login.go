@@ -142,7 +142,7 @@ func (manager Manager) AuthorizeOrganizationLogin(ctx context.Context, name, gen
 		return OrganizationLogin{}, organizationLoginDenied()
 	}
 	login := OrganizationLogin{Organization: name, OrganizationID: provider.OrganizationID, Issuer: identity.Issuer,
-		Subject: identity.Subject, Generation: generation, ExpiresAt: identity.ExpiresAt}
+		Subject: identity.Subject, Generation: generation, ExpiresAt: identity.ExpiresAt.UTC()}
 	admin, _, err := loadDocument[organizationLoginAdmin](ctx, manager.database, "organization-login-admin", provider.OrganizationID)
 	if err == nil && (admin.OrganizationID != provider.OrganizationID || admin.Issuer != policy.Issuer || admin.Subject == "") {
 		return OrganizationLogin{}, organizationLoginDenied()

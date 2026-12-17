@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
+  import UsageChart from "./UsageChart.svelte";
+  import {
+    queryChart,
+    queryLogRows,
+    queryValues,
+    type QueryRange,
+  } from "../lib/telemetry-results";
   import { request, type Envelope } from "../lib/api";
 
   export let organization: string;
@@ -17,17 +24,27 @@
   let instant = false;
   let history = "3600";
   let end = "";
-  let step = "";
+  let step: number | undefined;
   let limit = 200;
   let pending = false;
   let error = "";
   let result: Extract<Envelope, { component: "telemetry-query" }> | undefined;
   let controller: AbortController | undefined;
+  let resultRange: QueryRange | undefined;
+  let showJson = false;
   $: language = kind === "logs" ? "LogQL" : "PromQL";
-  $: empty =
-    result &&
-    Array.isArray(result.data.result) &&
-    result.data.result.length === 0;
+  $: chart =
+    result?.data.resultType === "matrix"
+      ? queryChart(result.data.result, resultRange)
+      : undefined;
+  $: logs =
+    result?.data.resultType === "streams"
+      ? queryLogRows(result.data.result)
+      : [];
+  $: values =
+    result && ["vector", "scalar", "string"].includes(result.data.resultType)
+      ? queryValues(result.data.result, result.data.resultType === "vector")
+      : [];
 
   onDestroy(() => controller?.abort());
 
@@ -38,10 +55,20 @@
     pending = true;
     error = "";
     result = undefined;
+    showJson = false;
     try {
       const finish = end ? new Date(end) : new Date();
       if (!Number.isFinite(finish.getTime()))
         throw new Error("Enter a valid end time.");
+      const start = new Date(finish.getTime() - Number(history) * 1000);
+      const range = instant
+        ? undefined
+        : {
+            start: start.getTime(),
+            end: finish.getTime(),
+            step:
+              (step ?? Math.max(30, Math.ceil(Number(history) / 11000))) * 1000,
+          };
       const response = await request("/api/ui/telemetry-query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -56,10 +83,8 @@
             end: finish.toISOString(),
             ...(!instant
               ? {
-                  start: new Date(
-                    finish.getTime() - Number(history) * 1000,
-                  ).toISOString(),
-                  ...(step ? { stepSeconds: Number(step) } : {}),
+                  start: start.toISOString(),
+                  ...(step ? { stepSeconds: step } : {}),
                 }
               : {}),
             ...(kind === "logs" ? { limit } : {}),
@@ -68,7 +93,13 @@
       });
       if (response.component !== "telemetry-query")
         throw new Error("Unexpected query response.");
-      if (active === controller && !active.signal.aborted) result = response;
+      if (active === controller && !active.signal.aborted) {
+        resultRange = range;
+        result = response;
+        await tick();
+        if (!active.signal.aborted)
+          document.dispatchEvent(new CustomEvent("borq:render"));
+      }
     } catch (failure) {
       if (!active.signal.aborted)
         error =
@@ -97,16 +128,13 @@
 
 <details class="card query-console">
   <summary>Advanced {language} query</summary>
-  <p class="field-help">
-    Query logs and metrics within {organization} / {space}. All selectors stay
-    within this space. Available history depends on retention.
-  </p>
+  <p class="field-help query-scope">Queries run within this space.</p>
   <form on:submit|preventDefault={run}>
     <label for="raw-expression">{language} expression</label>
     <textarea
       id="raw-expression"
       class="textarea"
-      rows="5"
+      rows="3"
       maxlength="16384"
       required
       bind:value={expression}
@@ -168,36 +196,89 @@
         >{pending ? "Running…" : "Run query"}</button
       >
     </div>
-    {#if kind === "logs"}<p class="field-help">
-        For a total, enable Instant query and use a lookback in your expression,
-        e.g. sum(count_over_time({'{borq_app="web"}'} | json | msg="syllabus.print"
-        | __error__="" [168h])). Line limits do not cap numeric totals.
-      </p>{/if}
   </form>
   {#if error}<p class="query-error" role="alert">{error}</p>{/if}
-  <div aria-live="polite" aria-busy={pending}>
+  <div class="query-results" aria-busy={pending}>
     {#if result}
-      <div class="query-controls">
-        <strong>Result: {result.data.resultType}</strong><button
-          class="btn"
-          data-variant="outline"
-          type="button"
-          on:click={download}>Download JSON</button
-        >
+      <div class="query-results-toolbar">
+        <span class="field-help" role="status">
+          {#if chart}{chart.seriesCount} series{#if chart.seriesCount > chart.lines.length}
+              · showing the first {chart.lines.length}{/if}
+          {:else if logs.length}{logs.length}
+            {logs.length === 1 ? "line" : "lines"} · oldest first
+          {:else if values.length}{values.length}
+            {values.length === 1 ? "value" : "values"}
+          {:else if result.data.result.length}No numeric chart or rows for this
+            result.
+          {:else}No matching data.
+          {/if}
+        </span>
+        <div class="query-result-actions">
+          <button
+            class="btn"
+            data-variant="ghost"
+            type="button"
+            aria-pressed={showJson}
+            on:click={() => (showJson = !showJson)}
+            >{showJson ? "Hide JSON" : "View JSON"}</button
+          >
+          <button
+            class="btn"
+            data-variant="outline"
+            type="button"
+            on:click={download}>Download JSON</button
+          >
+        </div>
       </div>
-      {#if empty}<p>
-          No matching data. An empty result does not imply zero.
-        </p>{/if}
-      {#each [...(result.data.warnings ?? []), ...(result.data.infos ?? [])] as notice}<p
-          class="field-help"
+      {#each [...(result.data.warnings ?? []), ...(result.data.infos ?? [])] as notice}
+        <p class="field-help">{notice}</p>
+      {/each}
+      {#if chart}
+        <UsageChart
+          data={chart.chart}
+          series={chart.lines}
+          minimum={chart.minimum}
+          showSummary={false}
+        />
+      {:else if logs.length}
+        <div
+          class="log-output query-logs"
+          tabindex="0"
+          role="textbox"
+          aria-readonly="true"
+          aria-multiline="true"
+          aria-label="Query log lines"
         >
-          {notice}
-        </p>{/each}
-      <pre class="query-result">{JSON.stringify(
-          result.data.result,
-          null,
-          2,
-        )}</pre>
+          {#each logs as line}
+            <div class="log-line">
+              <time
+                datetime={line.date.toISOString()}
+                title={line.date.toISOString()}>{line.time}</time
+              >
+              <span class="log-source" title={line.labels}>{line.source}</span>
+              <span class="log-message">{line.message}</span>
+            </div>
+          {/each}
+        </div>
+      {:else if values.length}
+        <div class="query-values">
+          <table class="table" aria-label="Query values">
+            <thead><tr><th>Series</th><th>Value</th><th>Time</th></tr></thead>
+            <tbody
+              >{#each values as value}<tr
+                  ><td>{value.name}</td><td>{value.value}</td><td
+                    >{value.time}</td
+                  ></tr
+                >{/each}</tbody
+            >
+          </table>
+        </div>
+      {/if}
+      {#if showJson}<pre class="query-result">{JSON.stringify(
+            result.data.result,
+            null,
+            2,
+          )}</pre>{/if}
     {/if}
   </div>
 </details>
@@ -206,26 +287,36 @@
   .query-console {
     padding: 1.25rem;
     margin-top: 1.5rem;
+    min-width: 0;
   }
   summary {
     cursor: pointer;
+    font-size: 0.875rem;
     font-weight: 600;
   }
-  form {
-    margin-top: 1rem;
+  .query-scope {
+    margin: 0.75rem 0;
+  }
+  label {
+    color: var(--muted-foreground);
+    font-size: 0.75rem;
   }
   textarea {
     display: block;
     width: 100%;
-    font-family: monospace;
-    margin: 0.5rem 0 1rem;
+    font: 0.8rem/1.55 var(--font-mono);
+    margin-top: 0.35rem;
   }
-  .query-controls {
+  .query-controls,
+  .query-result-actions,
+  .query-results-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: end;
-    gap: 0.75rem;
-    margin-top: 1rem;
+    gap: 0.65rem;
+  }
+  .query-controls {
+    margin-top: 0.9rem;
   }
   .query-controls label:not(.checkbox-label),
   .query-field {
@@ -236,25 +327,61 @@
   .query-controls select {
     max-width: 100%;
   }
+  .query-controls input[type="number"] {
+    width: 7rem;
+  }
+  .checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.65rem;
+  }
+  .query-results-toolbar {
+    justify-content: space-between;
+    align-items: center;
+    margin: 1rem 0 0.65rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border);
+  }
+  .query-results :global(.usage-card) {
+    border: 1px solid var(--border);
+  }
+  .query-logs,
+  .query-values,
   .query-result {
-    max-height: 32rem;
     overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    max-height: 24rem;
+  }
+  .query-logs {
+    min-height: 0;
+    height: auto;
+  }
+  .query-logs :global(.log-line) {
+    grid-template-columns: minmax(8.25rem, auto) minmax(0, 9rem) minmax(0, 1fr);
+  }
+  .query-values :global(th),
+  .query-values :global(td) {
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+  .query-values :global(td:nth-child(2)) {
+    font-family: var(--font-mono);
+  }
+  .query-result {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    padding: 1rem;
+    padding: 0.75rem;
+    font: 0.75rem/1.5 var(--font-mono);
   }
   .query-error {
     color: var(--color-destructive, #b42318);
     overflow-wrap: anywhere;
   }
   @media (max-width: 600px) {
-    .query-controls {
-      align-items: stretch;
-    }
-    .query-controls label:not(.checkbox-label),
-    .query-field {
-      width: 100%;
-      min-width: 0;
+    .query-logs :global(.log-line) {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
   }
 </style>

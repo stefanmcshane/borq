@@ -15,25 +15,39 @@ export async function verifyTelemetryQueries({ page }) {
       });
       return;
     }
-    const data = body.query.instant
+    const end = Date.parse(body.query.end) / 1000;
+    const data = body.query.query.startsWith("count_over_time(")
       ? {
-          resultType: "vector",
-          result: [{ metric: {}, value: [1790812800, "42"] }],
-        }
-      : {
-          resultType: "streams",
+          resultType: "matrix",
           result: [
             {
-              stream: { pod: "web-1" },
+              metric: { pod: "web-1" },
               values: [
-                [
-                  "1790812800123456789",
-                  "<script>window.queryExecuted=true</script>",
-                ],
+                [end - 300, "3"],
+                [end, "7"],
               ],
             },
           ],
-        };
+        }
+      : body.query.instant
+        ? {
+            resultType: "vector",
+            result: [{ metric: {}, value: [1790812800, "42"] }],
+          }
+        : {
+            resultType: "streams",
+            result: [
+              {
+                stream: { pod: "web-1" },
+                values: [
+                  [
+                    "1790812800123456789",
+                    "<script>window.queryExecuted=true</script>",
+                  ],
+                ],
+              },
+            ],
+          };
     await requestRoute.fulfill({
       json: { component: "telemetry-query", data },
     });
@@ -52,8 +66,10 @@ export async function verifyTelemetryQueries({ page }) {
     await console
       .getByRole("button", { name: "Run query", exact: true })
       .click();
-    await console.getByText("Result: vector", { exact: true }).waitFor();
-    assert.match(await console.locator(".query-result").innerText(), /"42"/);
+    await console
+      .getByRole("table", { name: "Query values" })
+      .getByRole("cell", { name: "42", exact: true })
+      .waitFor();
     assert.equal(submitted[0].organization, "browser-team");
     assert.equal(submitted[0].space, "dev");
     assert.equal(submitted[0].kind, "logs");
@@ -75,16 +91,21 @@ export async function verifyTelemetryQueries({ page }) {
     await console
       .getByRole("button", { name: "Run query", exact: true })
       .click();
-    await console.getByText("Result: streams", { exact: true }).waitFor();
+    const queryLogs = console.getByRole("textbox", { name: "Query log lines" });
+    await queryLogs.locator(".log-line").waitFor();
     assert.equal(
       new Date(submitted[1].query.end) - new Date(submitted[1].query.start),
       168 * 3600000,
     );
     assert.equal(submitted[1].query.stepSeconds, 300);
+    assert.match(await queryLogs.innerText(), /<script>/);
+    assert.equal(await console.locator(".query-result").count(), 0);
+    await console.getByRole("button", { name: "View JSON" }).click();
     assert.match(
       await console.locator(".query-result").innerText(),
-      /<script>/,
+      /1790812800123456789/,
     );
+    await console.getByRole("button", { name: "Hide JSON" }).click();
     assert.equal(
       await page.evaluate(() => window.queryExecuted === true),
       false,
@@ -96,6 +117,19 @@ export async function verifyTelemetryQueries({ page }) {
       ),
     );
     await page.setViewportSize({ width: 1280, height: 900 });
+    await console
+      .getByLabel("LogQL expression", { exact: true })
+      .fill('count_over_time({borq_app="web"}[5m])');
+    await console
+      .getByRole("button", { name: "Run query", exact: true })
+      .click();
+    const graph = console.getByRole("slider", { name: /Query result/ });
+    await graph.focus();
+    await graph.press("End");
+    assert.match(
+      await console.locator(".chart-tooltip").innerText(),
+      /pod="web-1".*7/,
+    );
     await console
       .getByLabel("LogQL expression", { exact: true })
       .fill("invalid(");
@@ -124,7 +158,7 @@ export async function verifyTelemetryQueries({ page }) {
     await console
       .getByRole("button", { name: "Run query", exact: true })
       .click();
-    await console.getByText("Result: vector", { exact: true }).waitFor();
+    await console.getByRole("table", { name: "Query values" }).waitFor();
     assert.equal(submitted.at(-1).kind, "metrics");
     await page
       .getByRole("navigation", { name: "Space sections" })

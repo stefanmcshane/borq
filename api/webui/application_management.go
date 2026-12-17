@@ -2,6 +2,7 @@ package webui
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stefanmcshane/borq/api/appapi"
+	"github.com/stefanmcshane/borq/business/server/apps"
 )
 
 type monitoringViewData struct {
@@ -54,7 +56,7 @@ type applicationPanelData struct {
 	Endpoint string
 	// Cpu and Memory present aggregate metrics with consistent units.
 	Cpu, Memory usageChart
-	// Network presents Traefik duration, per-path rates and response codes.
+	// Network presents Traefik duration, per-path request counts and response codes.
 	Network applicationNetworkData
 }
 
@@ -63,26 +65,25 @@ type applicationNetworkData struct {
 	Enabled bool
 	// Traffic charts share the resource charts' time axis and lifecycle markers.
 	Latency, Requests, Status usageChart
-	// Paths supplies individual URL histories for the path selector.
-	Paths []applicationPathChart
-	// Statuses share one vertical scale for comparison across response codes.
-	Statuses []applicationStatusChart
+	// Paths and Statuses draw request counts on shared axes within each chart.
+	Paths, Statuses []usageSeries
+	// IntervalMinutes is the duration each rolling traffic count covers.
+	IntervalMinutes int
 	// Notice explains collection issues without hiding CPU or memory.
 	Notice string
 }
 
-type applicationPathChart struct {
-	// Path is the untrusted URL path, rendered as text by the chart controls.
-	Path string
-	// Chart holds the request rate for this path.
+type usageSeries struct {
+	// Name identifies a URL path or response code; Total estimates its full-range count.
+	Name, Total string
+	// Chart retains this series on the common time and value axes.
 	Chart usageChart
 }
 
-type applicationStatusChart struct {
-	// Name identifies a response code; Total estimates requests in the selected range.
-	Name, Total string
-	// Chart retains this code's samples on the common time and value axes.
-	Chart usageChart
+type trafficSeries struct {
+	name  string
+	total float64
+	rates []appapi.MetricSample
 }
 
 type usageChart struct {
@@ -187,36 +188,7 @@ func (web handler) applicationPanel(writer http.ResponseWriter, request *http.Re
 		data.Cpu = makeUsageChart("CPU usage", "mCPU", metrics.CPUCores, 1000, metrics)
 		data.Memory = makeUsageChart("Memory usage", "MiB", metrics.MemoryBytes, 1.0/(1024*1024), metrics)
 		if data.Endpoint == "/api/ui/application" {
-			data.Network.Enabled = true
-			data.Network.Status = makeUsageChart("Response codes", "req/s", nil, 1, metrics)
-			data.Network.Requests = makeUsageChart("Requests per path", "req/s", nil, 1, metrics)
-			data.Network.Latency = makeUsageChart("Network latency", "ms", nil, 1000, metrics)
-			if metrics.Network != nil {
-				data.Network.Latency = makeUsageChart("Network latency", "ms", metrics.Network.LatencySeconds, 1000, metrics)
-				data.Network.Notice = metrics.Network.Notice
-				combined := map[time.Time]float64{}
-				for _, status := range metrics.Network.RequestsByStatus {
-					for _, sample := range status.RequestsPerSecond {
-						combined[sample.Timestamp] += sample.Value
-					}
-				}
-				aggregate := []appapi.MetricSample{}
-				for timestamp, value := range combined {
-					aggregate = append(aggregate, appapi.MetricSample{Timestamp: timestamp, Value: value})
-				}
-				slices.SortFunc(aggregate, func(a, b appapi.MetricSample) int { return a.Timestamp.Compare(b.Timestamp) })
-				data.Network.Status = makeUsageChart("Response codes", "req/s", aggregate, 1, metrics)
-				ceiling := 0.0
-				for _, sample := range aggregate {
-					ceiling = max(ceiling, sample.Value*1.15)
-				}
-				for _, status := range metrics.Network.RequestsByStatus {
-					data.Network.Statuses = append(data.Network.Statuses, applicationStatusChart{Name: status.Code, Total: strconv.FormatFloat(status.TotalRequests, 'f', 0, 64), Chart: makeUsageChartMaximum("Response codes", "req/s", status.RequestsPerSecond, 1, metrics, ceiling)})
-				}
-				for _, path := range metrics.Network.RequestsByPath {
-					data.Network.Paths = append(data.Network.Paths, applicationPathChart{Path: path.Path, Chart: makeUsageChart("Requests per path", "req/s", path.RequestsPerSecond, 1, metrics)})
-				}
-			}
+			data.Network = makeNetworkCharts(metrics)
 		}
 		data.EventsNotice = metrics.EventsNotice
 	case "logs":
@@ -245,6 +217,64 @@ func (web handler) applicationPanel(writer http.ResponseWriter, request *http.Re
 		}
 	}
 	web.respond(writer, request, "application-"+panel, data, http.StatusOK)
+}
+
+func makeNetworkCharts(metrics appapi.AppMetrics) applicationNetworkData {
+	traffic := metrics
+	traffic.StepSeconds = apps.RequestRateStepSeconds(metrics.StepSeconds)
+	windowSeconds := apps.RequestRateWindowSeconds(metrics.StepSeconds)
+	data := applicationNetworkData{
+		Enabled: true, IntervalMinutes: windowSeconds / 60,
+		Latency: makeUsageChart("Network latency", "ms", nil, 1000, metrics),
+	}
+	var paths, statuses []trafficSeries
+	if metrics.Network != nil {
+		data.Notice = metrics.Network.Notice
+		data.Latency = makeUsageChart("Network latency", "ms", metrics.Network.LatencySeconds, 1000, metrics)
+		for _, path := range metrics.Network.RequestsByPath {
+			paths = append(paths, trafficSeries{name: path.Path, total: path.TotalRequests, rates: path.RequestsPerSecond})
+		}
+		for _, status := range metrics.Network.RequestsByStatus {
+			statuses = append(statuses, trafficSeries{name: status.Code, total: status.TotalRequests, rates: status.RequestsPerSecond})
+		}
+	}
+	data.Requests, data.Paths = makeTrafficChart("Requests per path", paths, traffic, windowSeconds)
+	data.Status, data.Statuses = makeTrafficChart("Response codes", statuses, traffic, windowSeconds)
+	return data
+}
+
+func makeTrafficChart(title string, series []trafficSeries, metrics appapi.AppMetrics, windowSeconds int) (usageChart, []usageSeries) {
+	counts := make([][]appapi.MetricSample, len(series))
+	totals := make(map[time.Time]float64)
+	for index, line := range series {
+		for _, sample := range line.rates {
+			value := sample.Value * float64(windowSeconds)
+			counts[index] = append(counts[index], appapi.MetricSample{Timestamp: sample.Timestamp, Value: value})
+			totals[sample.Timestamp] += value
+		}
+	}
+	aggregate := make([]appapi.MetricSample, 0, len(totals))
+	ceiling := 1.0
+	for timestamp, value := range totals {
+		aggregate = append(aggregate, appapi.MetricSample{Timestamp: timestamp, Value: value})
+		ceiling = max(ceiling, math.Ceil(value*1.15))
+	}
+	slices.SortFunc(aggregate, func(a, b appapi.MetricSample) int { return a.Timestamp.Compare(b.Timestamp) })
+	lines := make([]usageSeries, 0, len(series))
+	for index, samples := range counts {
+		lines = append(lines, usageSeries{
+			Name: series[index].name, Total: formatRequestCount(series[index].total),
+			Chart: makeUsageChartMaximum(title, "requests", samples, 1, metrics, ceiling),
+		})
+	}
+	return makeUsageChartMaximum(title, "requests", aggregate, 1, metrics, ceiling), lines
+}
+
+func formatRequestCount(value float64) string {
+	if value > 0 && value < 0.5 {
+		return strconv.FormatFloat(value, 'g', 1, 64)
+	}
+	return strconv.FormatFloat(value, 'f', 0, 64)
 }
 
 func eventRows(events []appapi.ApplicationEvent, operationPath string) []applicationLogRow {
@@ -295,9 +325,15 @@ func makeUsageChartMaximum(title, unit string, samples []appapi.MetricSample, sc
 		}
 		return strconv.FormatFloat(value, 'f', 1, 64)
 	}
-	chart.Latest, chart.Average, chart.Peak, chart.Maximum = format(samples[len(samples)-1].Value*scale), format(total/float64(len(samples))), format(peak), format(peak*1.15)
+	formatSample := format
+	if unit == "requests" {
+		formatSample = formatRequestCount
+	}
+	chart.Latest = formatSample(samples[len(samples)-1].Value * scale)
+	chart.Average = format(total / float64(len(samples)))
+	chart.Peak = formatSample(peak)
 	ceiling := max(peak*1.15, maximum)
-	chart.Maximum = format(ceiling)
+	chart.Maximum = formatSample(ceiling)
 	if ceiling == 0 {
 		ceiling = 1
 		chart.Maximum = "1.0"
@@ -311,7 +347,7 @@ func makeUsageChartMaximum(title, unit string, samples []appapi.MetricSample, sc
 		x := sample.Timestamp.Sub(metrics.Start).Seconds() / metrics.End.Sub(metrics.Start).Seconds() * 600
 		y := 160 - sample.Value*scale/ceiling*150
 		points = append(points, fmt.Sprintf("%.2f,%.2f", x, y))
-		chart.Samples = append(chart.Samples, usageSample{X: x, Y: y, Time: sample.Timestamp.UTC().Format("Jan 02 15:04:05 UTC"), Value: format(sample.Value * scale)})
+		chart.Samples = append(chart.Samples, usageSample{X: x, Y: y, Time: sample.Timestamp.UTC().Format("Jan 02 15:04:05 UTC"), Value: formatSample(sample.Value * scale)})
 	}
 	chart.Segments = append(chart.Segments, chartSegment(points))
 	return chart

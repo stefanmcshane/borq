@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 
 export async function verifyInfrastructure({
   page,
@@ -132,6 +133,17 @@ export async function verifyInfrastructure({
     new URL(componentPage.data.Location, origin).searchParams.has("values"),
     false,
   );
+  const operationPath = `/management/operations/${operationId}`;
+  const deadline = performance.now() + 10_000;
+  let operation = await api(operationPath);
+  while (
+    ["queued", "running"].includes(operation.status) &&
+    performance.now() < deadline
+  ) {
+    await delay(50);
+    operation = await api(operationPath);
+  }
+  assert.equal(operation.status, "succeeded", operation.message);
   const savedConfiguration = await api("/management/configuration");
   assert.deepEqual(savedConfiguration.components["cloudnative-pg"].values, {
     unsaved: "keep-me",

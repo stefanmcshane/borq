@@ -24,6 +24,7 @@ func TestCliBrowserCallback(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("BORQ_LOGIN_BROWSER", "true")
+	t.Setenv("BORQ_LOGIN_SCOPE", "")
 	const code = "a-returned-code"
 	token := "borq_cli_" + strings.Repeat("w", 64)
 	configuration := make(chan url.Values, 1)
@@ -68,6 +69,7 @@ func TestCliBrowserCallback(t *testing.T) {
 	address, err := url.Parse(lines.Text())
 	assert.NoErr(err)
 	assert.Equal(address.Scheme+"://"+address.Host+address.Path, server.URL+"/api/auth/oauth/authorize")
+	assert.Equal(address.Query().Get("scope"), "app:read cluster:read organization:read")
 	configuration <- address.Query()
 	callback, err := url.Parse(address.Query().Get("redirect_uri"))
 	assert.NoErr(err)

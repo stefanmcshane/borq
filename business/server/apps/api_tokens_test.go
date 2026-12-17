@@ -20,9 +20,13 @@ func TestAccountApiTokens(t *testing.T) {
 	defer func() { _ = manager.Close() }()
 	login, err := manager.AuthorizeOrganizationLogin(t.Context(), "team", generation, identity)
 	assert.NoErr(err)
+	offset := time.FixedZone("test", 5*3600+1800)
+	login.ExpiresAt = time.Now().Add(30 * time.Minute).In(offset)
 	owner := WithPrincipal(t.Context(), Principal{Login: login, Permissions: []Permission{"*"}})
 	token, err := manager.CreateApiToken(owner, CreateApiTokenInput{Name: " Laptop CLI ", Permissions: []Permission{PermissionAppRead}, ExpiresInSeconds: 3600})
 	assert.NoErr(err)
+	assert.True(token.ExpiresAt.Equal(login.ExpiresAt))
+	assert.Equal(token.ExpiresAt.Location(), time.UTC)
 	principal, err := manager.AuthenticateApiToken(t.Context(), token.Token)
 	assert.NoErr(err)
 	tokens, err := manager.ListApiTokens(owner)
@@ -77,7 +81,7 @@ func TestAccountApiTokens(t *testing.T) {
 	}
 	// Existing unnamed records remain manageable; expired records are hidden.
 	for _, key := range []string{"legacy", "expired"} {
-		expires := time.Now().Add(time.Hour)
+		expires := time.Now().Add(time.Hour).In(offset)
 		if key == "expired" {
 			expires = time.Now().Add(-time.Minute)
 		}
@@ -95,6 +99,7 @@ func TestAccountApiTokens(t *testing.T) {
 	assert.Equal(tokens[1].Name, "User token")
 	assert.Equal(tokens[0].Permissions, []Permission{PermissionAppDeploy})
 	assert.Equal(tokens[0].ExpiresAt, token.ExpiresAt.UTC())
+	assert.Equal(tokens[1].ExpiresAt.Location(), time.UTC)
 	assert.True(errors.Is(manager.UpdateApiTokenPermissions(owner, "expired", 1, nil), ErrNotFound))
 	// Losing creation grants does not prevent the owner from revoking a token.
 	owner = WithPrincipal(t.Context(), Principal{Login: login})

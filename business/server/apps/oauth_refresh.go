@@ -62,11 +62,12 @@ func (stored *apiTokenRecord) rotateOAuthTokens(family, providerToken string, ex
 		return ApiToken{}, err
 	}
 	id := tokenDigest(family)
+	expires = expires.UTC()
 	result := ApiToken{Token: "borq_mcp_" + id + "." + rand.Text() + rand.Text(), RefreshToken: family + "." + secret, ExpiresAt: expires}
 	stored.ExpiresAt = expires
 	stored.Renewal.AccessDigest = tokenDigest(result.Token)
 	stored.Renewal.ProviderToken = aead.Seal(nil, nil, []byte(providerToken), []byte(id))
-	stored.Renewal.ExpiresAt = time.Now().Add(30 * 24 * time.Hour)
+	stored.Renewal.ExpiresAt = time.Now().UTC().Add(30 * 24 * time.Hour)
 	return result, nil
 }
 
@@ -151,7 +152,7 @@ func (manager Manager) RefreshMcpToken(ctx context.Context, refresh, client, res
 	if err != nil || stored.Renewal == nil || !time.Now().Before(stored.grantExpiry()) || verified.Identity.Issuer != stored.Login.Issuer {
 		return McpTokenGrant{}, ErrUnauthenticated
 	}
-	stored.Login.ExpiresAt = verified.Identity.ExpiresAt
+	stored.Login.ExpiresAt = verified.Identity.ExpiresAt.UTC()
 	grants, err := manager.OrganizationLoginPermissions(ctx, stored.Login)
 	if err != nil || (!slices.Contains(grants, Permission("*")) && !slices.Contains(grants, PermissionTokenCreate)) {
 		return McpTokenGrant{}, ErrUnauthenticated
@@ -176,7 +177,7 @@ func (manager Manager) RefreshMcpToken(ctx context.Context, refresh, client, res
 			return McpTokenGrant{}, err
 		}
 	}
-	write, err := documentWrite("api-token", id, stored, record.Revision)
+	write, err := stored.write(id, record.Revision)
 	if err != nil {
 		return McpTokenGrant{}, err
 	}

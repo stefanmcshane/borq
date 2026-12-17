@@ -632,15 +632,16 @@ test(
                     Requests: {
                       ...chart(range),
                       Title: "Requests per path",
-                      Unit: "req/s",
+                      Unit: "requests",
                     },
                     Paths: ["/users/123", "/users/<script>"].map(
                       (path, index) => ({
-                        Path: path,
+                        Name: path,
+                        Total: String(index + 1),
                         Chart: {
                           ...chart(range),
                           Title: "Requests per path",
-                          Unit: "req/s",
+                          Unit: "requests",
                           Latest: String(index + 1),
                         },
                       }),
@@ -648,7 +649,7 @@ test(
                     Status: {
                       ...chart(range),
                       Title: "Response codes",
-                      Unit: "req/s",
+                      Unit: "requests",
                     },
                     Statuses: ["200", "404", "500"].map((code, index) => ({
                       Name: code,
@@ -656,7 +657,7 @@ test(
                       Chart: {
                         ...chart(range),
                         Title: "Response codes",
-                        Unit: "req/s",
+                        Unit: "requests",
                         Samples: chart(range).Samples.map((sample) => ({
                           ...sample,
                           Value: String(3 - index),
@@ -664,6 +665,7 @@ test(
                         })),
                       },
                     })),
+                    IntervalMinutes: range === "12h" ? 5 : 2,
                     Notice: "",
                   },
                 },
@@ -691,35 +693,46 @@ test(
         .waitFor();
       await page.locator(".usage-chart").first().focus();
       assert.equal(await page.locator(".usage-chart").count(), 5);
-      const pathSelector = page.getByRole("combobox", {
-        name: "Request URL path",
-      });
-      await pathSelector.selectOption("/users/<script>");
       const requestsCard = page.locator(".usage-card").filter({
         has: page.getByRole("heading", {
           name: "Requests per path",
           exact: true,
         }),
       });
+      const firstPath = requestsCard.getByRole("button", {
+        name: "/users/123",
+        exact: true,
+      });
+      const escapedPath = requestsCard.getByRole("button", {
+        name: "/users/<script>",
+        exact: true,
+      });
       assert.equal(
-        await requestsCard.locator(".usage-reading strong").innerText(),
-        "2",
+        await requestsCard.locator("[data-chart-series]:visible").count(),
+        2,
       );
-      assert.equal(await pathSelector.inputValue(), "/users/<script>");
-      await pathSelector.focus();
-      await pathSelector.press("ArrowUp");
+      assert.match(await requestsCard.innerText(), /requests \/ 5 min/);
+      await firstPath.click();
+      assert.equal(await escapedPath.getAttribute("aria-pressed"), "false");
+      const pathFilter = requestsCard.getByRole("searchbox", {
+        name: "Filter URL paths",
+      });
+      await pathFilter.fill("<script>");
+      assert.equal(await firstPath.count(), 0);
       assert.equal(
-        await pathSelector.evaluate(
-          (element) => element === document.activeElement,
-        ),
-        true,
+        await requestsCard.locator("[data-chart-series]:visible").count(),
+        1,
       );
-      await pathSelector.selectOption("/users/<script>");
       await requestsCard.locator(".usage-chart").focus();
       await requestsCard.locator(".usage-chart").press("End");
       assert.match(
         await requestsCard.locator(".chart-tooltip").innerText(),
-        /9 req\/s/,
+        /\/users\/<script> · 9 requests/,
+      );
+      await pathFilter.fill("");
+      assert.equal(
+        await requestsCard.locator("[data-chart-series]:visible").count(),
+        2,
       );
       const statusCard = page.locator(".usage-card").filter({
         has: page.getByRole("heading", {
@@ -772,11 +785,11 @@ test(
       await statusCard.locator(".usage-chart").press("End");
       assert.match(
         await statusCard.locator(".chart-tooltip").innerText(),
-        /HTTP 200 · 3 req\/s/,
+        /HTTP 200 · 3 requests/,
       );
       assert.match(
         await statusCard.locator(".chart-tooltip").innerText(),
-        /HTTP 404 · 2 req\/s/,
+        /HTTP 404 · 2 requests/,
       );
       assert.doesNotMatch(
         await statusCard.locator(".chart-tooltip").innerText(),
@@ -813,14 +826,34 @@ test(
         "true",
       );
       const rawQuery = page.waitForRequest("**/api/ui/telemetry-query");
-      await page.route("**/api/ui/telemetry-query", (route) =>
-        route.fulfill({
+      await page.route("**/api/ui/telemetry-query", (route) => {
+        const { query } = route.request().postDataJSON();
+        const end = Date.parse(query.end) / 1000;
+        return route.fulfill({
           json: {
             component: "telemetry-query",
-            data: { resultType: "matrix", result: [] },
+            data: {
+              resultType: "matrix",
+              result: [
+                {
+                  metric: { instance: "web-1" },
+                  values: [
+                    [end - 30, "-2"],
+                    [end, "4"],
+                  ],
+                },
+                {
+                  metric: { instance: "web-2" },
+                  values: [
+                    [end - 30, "NaN"],
+                    [end, "0.00058"],
+                  ],
+                },
+              ],
+            },
           },
-        }),
-      );
+        });
+      });
       const queryConsole = page.locator(".query-console");
       await queryConsole
         .getByText("Advanced PromQL query", { exact: true })
@@ -841,8 +874,24 @@ test(
         { organization: "browser-team", space: "dev", kind: "metrics" },
       );
       assert.equal(query.query, "vector(42)");
-      await queryConsole.getByText("Result: matrix", { exact: true }).waitFor();
-      assert.equal(await page.locator(".usage-chart").count(), 5);
+      const queryGraph = queryConsole.getByRole("slider", {
+        name: /Query result/,
+      });
+      await queryGraph.waitFor();
+      await queryGraph.focus();
+      await queryGraph.press("End");
+      const queryTooltip = queryConsole.locator(".chart-tooltip");
+      assert.match(await queryTooltip.innerText(), /instance="web-1".*4/);
+      assert.match(await queryTooltip.innerText(), /instance="web-2".*0.00058/);
+      assert.equal(
+        await queryConsole.locator(".chart-floor").innerText(),
+        "-2",
+      );
+      assert.equal(await queryConsole.locator(".query-result").count(), 0);
+      assert.equal(
+        await page.locator("#application-metrics .usage-chart").count(),
+        5,
+      );
       await page
         .getByRole("navigation", { name: "Observability views" })
         .getByRole("link", { name: "Logs", exact: true })

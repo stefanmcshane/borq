@@ -245,6 +245,7 @@ func TestOrganizationLoginAcrossUiApiAndMcp(t *testing.T) {
 	assert.Equal(created.Header().Get("Cache-Control"), "no-store")
 	var accountToken apps.ApiToken
 	assert.NoErr(json.Unmarshal(created.Body.Bytes(), &accountToken))
+	assert.Equal(accountToken.ExpiresAt.Location(), time.UTC)
 	account = authenticationCall(server.http.Handler, http.MethodGet, base+"/api/auth/account", "", "", sessionCookie)
 	assert.Equal(account.Code, http.StatusOK)
 	assert.True(!strings.Contains(account.Body.String(), accountToken.Token))
@@ -253,6 +254,8 @@ func TestOrganizationLoginAcrossUiApiAndMcp(t *testing.T) {
 	}
 	assert.NoErr(json.Unmarshal(account.Body.Bytes(), &accountData))
 	assert.Equal(len(accountData.Tokens), 1)
+	assert.Equal(accountData.Tokens[0].CreatedAt.Location(), time.UTC)
+	assert.Equal(accountData.Tokens[0].ExpiresAt.Location(), time.UTC)
 	revokePath := base + "/api/auth/account/tokens/" + accountData.Tokens[0].ID + "/revoke"
 	crossOrigin := httptest.NewRequest(http.MethodPost, revokePath, nil)
 	crossOrigin.AddCookie(sessionCookie)

@@ -28,7 +28,7 @@ type VectorSample struct {
 
 // Query returns an instant vector, omitting nonfinite measurements.
 func (client Client) Query(ctx context.Context, input QueryInput) ([]VectorSample, error) {
-	parameters := url.Values{"query": {input.Query}, "time": {input.Time.Format(time.RFC3339Nano)}}
+	parameters := url.Values{"query": {input.Query}, "time": {input.Time.UTC().Format(time.RFC3339Nano)}}
 	var response struct {
 		Status string `json:"status"`
 		Data   struct {

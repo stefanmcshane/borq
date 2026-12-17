@@ -21,7 +21,7 @@ func browserLogin(command *cobra.Command, endpoint, scope string) (string, error
 	const clientID = "borq-cli"
 	resource := endpoint + "/api/v1"
 	if scope == "" {
-		scope = "app:read app:deploy"
+		scope = "app:read cluster:read organization:read"
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

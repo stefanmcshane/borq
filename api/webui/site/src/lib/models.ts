@@ -2419,7 +2419,7 @@ export type ApiAppLogs = z.output<typeof ApiAppLogsSchema>;
 
 export const usageSeriesSchema = z.object({
   Name: z.string(),
-  Total: z.string(),
+  Total: z.string().optional(),
   Chart: usageChartSchema,
 });
 export type usageSeries = z.output<typeof usageSeriesSchema>;
@@ -2440,9 +2440,10 @@ const applicationNetworkDataSchema = z.object({
     .nullish()
     .transform((value) => value ?? usageChartSchema.parse({})),
   Paths: z
-    .array(z.object({ Path: z.string(), Chart: usageChartSchema }))
+    .array(usageSeriesSchema)
     .nullish()
     .transform((value) => value ?? []),
+  IntervalMinutes: z.number().default(0),
   Notice: z.string().default(""),
 });
 

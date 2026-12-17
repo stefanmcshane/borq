@@ -23,8 +23,17 @@ func TestNetworkMetrics(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				query := request.URL.Query().Get("query")
 				queries = append(queries, query)
-				if strings.HasSuffix(request.URL.Path, "/query_range") {
-					assert.Equal(request.URL.Query().Get("step"), "30")
+				rangeQuery := strings.HasSuffix(request.URL.Path, "/query_range")
+				trafficCounter := strings.Contains(query, "requests_total")
+				if rangeQuery && trafficCounter {
+					assert.Equal(request.URL.Query().Get("step"), "150")
+					assert.Equal(request.URL.Query().Get("start"), "2026-10-24T01:05:00Z")
+					assert.True(strings.Contains(query, "[300s]"))
+				} else if rangeQuery {
+					assert.Equal(request.URL.Query().Get("step"), "300")
+					assert.Equal(request.URL.Query().Get("start"), "2026-10-24T01:00:00Z")
+				} else {
+					assert.Equal(request.URL.Query().Get("time"), "2026-10-24T02:00:00Z")
 				}
 				if unavailable {
 					writer.WriteHeader(http.StatusServiceUnavailable)
@@ -32,7 +41,7 @@ func TestNetworkMetrics(t *testing.T) {
 				}
 				if strings.Contains(query, "traefik_router_requests_total") {
 					assert.True(strings.Contains(query, `job="borq-traefik"`))
-					if strings.HasSuffix(request.URL.Path, "/query_range") {
+					if rangeQuery {
 						_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"code":"404"},"values":[[1792803600,"1"]]},{"metric":{"code":"200"},"values":[[1792803600,"2"]]}]}}`)
 					} else {
 						_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"code":"200"},"value":[1792803600,"120"]},{"metric":{"code":"404"},"value":[1792803600,"60"]}]}}`)
@@ -41,7 +50,11 @@ func TestNetworkMetrics(t *testing.T) {
 				}
 				if strings.Contains(query, "borq_traefik_requests_total") {
 					assert.True(strings.Contains(query, `job="borq-traefik-paths"`))
-					_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"path":"/users/123"},"values":[[1792803600,"2"]]},{"metric":{"path":"/users/456"},"values":[[1792803600,"1"]]}]}}`)
+					if rangeQuery {
+						_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"path":"/users/123"},"values":[[1792803600,"2"]]},{"metric":{"path":"/users/456"},"values":[[1792803600,"1"]]}]}}`)
+					} else {
+						_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"path":"/users/456"},"value":[1792803600,"12"]},{"metric":{"path":"/users/123"},"value":[1792803600,"24"]}]}}`)
+					}
 					return
 				}
 				_, _ = fmt.Fprint(writer, `{"status":"success","data":{"resultType":"matrix","result":[{"values":[[1792803600,"0.025"],[1792803630,"NaN"]]}]}}`)
@@ -50,10 +63,10 @@ func TestNetworkMetrics(t *testing.T) {
 			manager, err := NewManager(context.Background(), NewInput{DatabasePath: filepath.Join(t.TempDir(), "state.sqlite"), PrometheusQueryUrl: backend.URL})
 			assert.NoErr(err)
 			defer func() { assert.NoErr(manager.Close()) }()
-			start := time.Date(2026, 10, 24, 1, 0, 0, 0, time.UTC)
+			start := time.Date(2026, 10, 24, 6, 30, 0, 0, time.FixedZone("test", 5*3600+1800))
 			stored := spaceRecord{Space: Space{Organization: "acme", Cluster: "production", Namespace: "borq-012345678901234567890123"}}
 			application := App{Name: "web", Ingresses: []Ingress{{Name: "public", Host: "web.test", Path: "/"}}}
-			metrics := Metrics{Start: start, End: start.Add(time.Hour), StepSeconds: 30}
+			metrics := Metrics{Start: start, End: start.Add(time.Hour), StepSeconds: 300}
 			result := manager.applicationNetworkMetrics(context.Background(), stored, application, metrics)
 			for _, query := range queries {
 				assert.True(strings.Contains(query, `borq_cluster="`+stableId("acme/production")+`"`))
@@ -68,6 +81,7 @@ func TestNetworkMetrics(t *testing.T) {
 				assert.Equal(result.LatencySeconds[0].Value, 0.025)
 				assert.Equal(len(result.RequestsByPath), 2)
 				assert.Equal(result.RequestsByPath[0].Path, "/users/123")
+				assert.Equal(result.RequestsByPath[0].TotalRequests, 24.0)
 				assert.Equal(result.RequestsByPath[0].RequestsPerSecond[0].Value, 2.0)
 				assert.Equal(result.RequestsByPath[1].Path, "/users/456")
 				assert.Equal(len(result.RequestsByStatus), 2)
@@ -76,8 +90,10 @@ func TestNetworkMetrics(t *testing.T) {
 				assert.Equal(result.RequestsByStatus[0].RequestsPerSecond[0].Value, 2.0)
 				assert.Equal(result.RequestsByStatus[1].Code, "404")
 				assert.Equal(result.RequestsByStatus[1].TotalRequests, 60.0)
-				assert.True(strings.Contains(queries[3], "topk(20, sum by (path) (increase("))
-				assert.True(strings.Contains(queries[3], "[3600s] @ "))
+				for _, query := range queries[3:] {
+					assert.True(strings.Contains(query, "topk(20, sum by (path) (increase("))
+					assert.True(strings.Contains(query, "[3600s] @ "))
+				}
 			}
 			count := len(queries)
 			application.Ingresses = nil

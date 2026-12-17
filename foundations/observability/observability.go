@@ -93,7 +93,7 @@ func (client Client) QueryRange(ctx context.Context, input RangeInput) ([]Sample
 
 // QueryRangeSeries returns labeled histories, preserving gaps and omitting nonfinite values.
 func (client Client) QueryRangeSeries(ctx context.Context, input RangeInput) ([]RangeSeries, error) {
-	parameters := url.Values{"query": {input.Query}, "start": {input.Start.Format(time.RFC3339Nano)}, "end": {input.End.Format(time.RFC3339Nano)}, "step": {strconv.FormatFloat(input.Step.Seconds(), 'f', -1, 64)}}
+	parameters := url.Values{"query": {input.Query}, "start": {input.Start.UTC().Format(time.RFC3339Nano)}, "end": {input.End.UTC().Format(time.RFC3339Nano)}, "step": {strconv.FormatFloat(input.Step.Seconds(), 'f', -1, 64)}}
 	var response struct {
 		Status string `json:"status"`
 		Data   struct {

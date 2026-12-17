@@ -161,7 +161,7 @@ func (auth *authentication) exchangeWorkload(writer http.ResponseWriter, request
 	state.tokens[sha256.Sum256([]byte(value))] = workloadAccess{grant: grant, expires: expires}
 	state.mutex.Unlock()
 	slog.InfoContext(ctx, "workload_token_issued", "workload", grant.Name, "organization", grant.Organization, "space", grant.Space)
-	oauthJSON(writer, apps.ApiToken{Token: value, ExpiresAt: expires})
+	oauthJSON(writer, apps.ApiToken{Token: value, ExpiresAt: expires.UTC()})
 }
 
 func (auth *authentication) authenticateWorkload(path, token string) (apps.Principal, bool) {

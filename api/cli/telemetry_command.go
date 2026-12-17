@@ -59,6 +59,7 @@ func executeTelemetryQuery(command *cobra.Command, kind, expression string, opti
 		if err != nil {
 			return fmt.Errorf("parse --end: %w", err)
 		}
+		end = end.UTC()
 	}
 	// Generated optional fields require pointers to preserve explicit values.
 	body := appapi.TelemetryQuery{Query: expression, Instant: &options.instant, End: &end, Limit: &options.limit}

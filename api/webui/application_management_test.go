@@ -150,7 +150,32 @@ func TestApplicationMonitoringPanels(t *testing.T) {
 				if history == "12h" {
 					step = 300
 				}
-				assert.NoErr(json.NewEncoder(writer).Encode(appapi.AppMetrics{Start: start, End: start.Add(duration), StepSeconds: step, CPUCores: []appapi.MetricSample{{Timestamp: start, Value: 0.25}}, MemoryBytes: []appapi.MetricSample{{Timestamp: start, Value: 128 * 1024 * 1024}}, Network: &appapi.NetworkMetrics{RequestsByStatus: []appapi.StatusMetrics{{Code: "200", TotalRequests: 120, RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 2}}}, {Code: "404", TotalRequests: 60, RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 1}}}}, LatencySeconds: []appapi.MetricSample{{Timestamp: start, Value: 0.025}}, RequestsByPath: []appapi.PathMetrics{{Path: "/users/<script>", RequestsPerSecond: []appapi.MetricSample{{Timestamp: start, Value: 2}}}}}}))
+				interval := max(step, 120)
+				firstWindow := start.Add(time.Duration(interval)*time.Second - time.Millisecond)
+				betweenBoundaries := firstWindow.Add(time.Duration(min(step, interval/2)) * time.Second)
+				rates := []appapi.MetricSample{
+					{Timestamp: firstWindow, Value: 0},
+					{Timestamp: betweenBoundaries, Value: 2.1 / float64(interval)},
+					{Timestamp: firstWindow.Add(time.Duration(interval) * time.Second), Value: 0},
+				}
+				sparse := []appapi.MetricSample{{Timestamp: betweenBoundaries, Value: 1.1 / float64(interval)}}
+				assert.NoErr(json.NewEncoder(writer).Encode(appapi.AppMetrics{
+					Start: start, End: start.Add(duration), StepSeconds: step,
+					CPUCores:    []appapi.MetricSample{{Timestamp: start, Value: 0.25}},
+					MemoryBytes: []appapi.MetricSample{{Timestamp: start, Value: 128 * 1024 * 1024}},
+					Network: &appapi.NetworkMetrics{
+						LatencySeconds: []appapi.MetricSample{{Timestamp: start, Value: 0.025}},
+						RequestsByStatus: []appapi.StatusMetrics{
+							{Code: "200", TotalRequests: 120, RequestsPerSecond: rates},
+							{Code: "404", TotalRequests: 60, RequestsPerSecond: sparse},
+							{Code: "503", TotalRequests: 0.4},
+						},
+						RequestsByPath: []appapi.PathMetrics{
+							{Path: "/users/<script>", TotalRequests: 12, RequestsPerSecond: rates},
+							{Path: "/login", TotalRequests: 6, RequestsPerSecond: sparse},
+						},
+					},
+				}))
 			}))
 			assert.NoErr(err)
 			response := httptest.NewRecorder()
@@ -189,14 +214,27 @@ func TestApplicationMonitoringPanels(t *testing.T) {
 			if !input.space {
 				assert.Equal(data.Network.Latency.Latest, "25.0")
 				assert.Equal(data.Network.Latency.Unit, "ms")
-				assert.Equal(data.Network.Paths[0].Path, "/users/<script>")
-				assert.Equal(data.Network.Paths[0].Chart.Latest, "2.0")
-				assert.Equal(data.Network.Paths[0].Chart.Unit, "req/s")
-				assert.Equal(data.Network.Status.Latest, "3.0")
+				intervalMinutes := 2
+				if history == "12h" {
+					intervalMinutes = 5
+				}
+				assert.Equal(data.Network.IntervalMinutes, intervalMinutes)
+				assert.Equal(data.Network.Paths[0].Name, "/users/<script>")
+				assert.Equal(data.Network.Paths[0].Total, "12")
+				assert.Equal(data.Network.Paths[0].Chart.Unit, "requests")
+				assert.Equal(data.Network.Paths[0].Chart.Samples[0].Value, "0")
+				assert.Equal(data.Network.Paths[0].Chart.Samples[1].Value, "2")
+				assert.Equal(data.Network.Paths[0].Chart.Samples[2].Value, "0")
+				assert.Equal(len(data.Network.Paths[0].Chart.Samples), 3)
+				assert.Equal(data.Network.Paths[0].Chart.Maximum, data.Network.Paths[1].Chart.Maximum)
+				assert.Equal(data.Network.Status.Latest, "0")
+				assert.Equal(data.Network.Status.Peak, "3")
 				assert.Equal(data.Network.Statuses[0].Name, "200")
 				assert.Equal(data.Network.Statuses[0].Total, "120")
-				assert.True(data.Network.Statuses[0].Chart.Samples[0].Y < data.Network.Statuses[1].Chart.Samples[0].Y)
+				assert.True(data.Network.Statuses[0].Chart.Samples[1].Y < data.Network.Statuses[1].Chart.Samples[0].Y)
 				assert.Equal(data.Network.Statuses[0].Chart.Maximum, data.Network.Status.Maximum)
+				assert.Equal(data.Network.Statuses[2].Total, "0.4")
+				assert.Equal(len(data.Network.Statuses[2].Chart.Samples), 0)
 			}
 
 		})

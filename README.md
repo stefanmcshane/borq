@@ -1349,10 +1349,11 @@ To use the CLI with your organization account, open a browser sign-in from the t
 borq login --browser --api-url https://borq.example.com
 ```
 
-Approve the CLI's requested permissions in the browser. The CLI requests
-`app:read` and `app:deploy` by default. Use `--scope 'organization:read app:read'`
-to request different permissions. Your account needs `token:create` and each
-requested permission. Use the Borq URL configured for organization sign-in.
+Approve the CLI's requested permissions in the browser. By default, the CLI
+requests `app:read`, `cluster:read`, and `organization:read`. Use
+`--scope 'app:read app:deploy'` to request application read and deploy access
+instead. Your account needs `token:create` and each permission you approve.
+Use the Borq URL configured for organization sign-in.
 You can set `BORQ_LOGIN_BROWSER=true`, `BORQ_LOGIN_SCOPE`, and `BORQ_API_URL`
 instead of passing flags.
 
