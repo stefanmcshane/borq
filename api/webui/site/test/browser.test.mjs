@@ -544,7 +544,23 @@ test(
         (url) =>
           url.pathname === "/api/ui/page" &&
           url.searchParams.get("app") === "web",
-        (route) => route.fulfill({ json: telemetryPage }),
+        (route) => {
+          const logs =
+            new URL(route.request().url()).searchParams.get("subtab") ===
+            "logs";
+          return route.fulfill({
+            json: logs
+              ? {
+                  ...telemetryPage,
+                  data: {
+                    ...telemetryPage.data,
+                    ApplicationSubtab: "logs",
+                    Location: telemetryPage.data.Location + "&subtab=logs",
+                  },
+                }
+              : telemetryPage,
+          });
+        },
       );
       let releaseInitial;
       const initial = new Promise((resolve) => {
@@ -579,6 +595,22 @@ test(
         (url) => url.pathname === "/api/ui/application",
         async (route) => {
           const url = new URL(route.request().url());
+          if (url.searchParams.get("panel") === "logs") {
+            await route.fulfill({
+              json: {
+                component: "application-logs",
+                data: {
+                  Rows: [
+                    {
+                      Timestamp: "2026-10-01T12:00:00Z",
+                      Entry: { message: "Built-in application log" },
+                    },
+                  ],
+                },
+              },
+            });
+            return;
+          }
           const range = url.searchParams.get("range") || "1h";
           if (range === "1h") await initial;
           try {
@@ -780,6 +812,55 @@ test(
           .getAttribute("aria-pressed"),
         "true",
       );
+      const rawQuery = page.waitForRequest("**/api/ui/telemetry-query");
+      await page.route("**/api/ui/telemetry-query", (route) =>
+        route.fulfill({
+          json: {
+            component: "telemetry-query",
+            data: { resultType: "matrix", result: [] },
+          },
+        }),
+      );
+      const queryConsole = page.locator(".query-console");
+      await queryConsole
+        .getByText("Advanced PromQL query", { exact: true })
+        .click();
+      const expression = queryConsole.getByLabel("PromQL expression", {
+        exact: true,
+      });
+      assert.match(await expression.inputValue(), /container="web"/);
+      await expression.fill("vector(42)");
+      await queryConsole
+        .getByRole("button", { name: "Run query", exact: true })
+        .click();
+      const { organization, space, kind, query } = (
+        await rawQuery
+      ).postDataJSON();
+      assert.deepEqual(
+        { organization, space, kind },
+        { organization: "browser-team", space: "dev", kind: "metrics" },
+      );
+      assert.equal(query.query, "vector(42)");
+      await queryConsole.getByText("Result: matrix", { exact: true }).waitFor();
+      assert.equal(await page.locator(".usage-chart").count(), 5);
+      await page
+        .getByRole("navigation", { name: "Observability views" })
+        .getByRole("link", { name: "Logs", exact: true })
+        .click();
+      await queryConsole
+        .getByText("Advanced LogQL query", { exact: true })
+        .click();
+      assert.match(
+        await queryConsole
+          .getByLabel("LogQL expression", { exact: true })
+          .inputValue(),
+        /borq_app="web"/,
+      );
+      await page
+        .getByText("Built-in application log", { exact: true })
+        .waitFor();
+      await page.unroute("**/api/ui/telemetry-query");
+
       await verifyPlanCopy({ page, origin, telemetryPage });
       await verifyManifestOnlyPlan({ page, origin, telemetryPage });
       await verifyDeploymentRecovery({ page, origin, telemetryPage });

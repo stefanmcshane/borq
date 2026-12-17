@@ -5,11 +5,15 @@
   export let organization: string;
   export let space: string;
   export let kind: "logs" | "metrics";
+  export let application = "";
 
+  const container = application
+    ? `{container=${JSON.stringify(application)},job="borq-cadvisor"}`
+    : "";
   let expression =
     kind === "logs"
-      ? '{borq_app="web"} | json'
-      : "sum(rate(container_cpu_usage_seconds_total[5m]))";
+      ? `{borq_app=${JSON.stringify(application || "web")}} | json`
+      : `sum(rate(container_cpu_usage_seconds_total${container}[5m]))`;
   let instant = false;
   let history = "3600";
   let end = "";

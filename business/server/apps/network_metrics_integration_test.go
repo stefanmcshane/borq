@@ -102,9 +102,14 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 	_, err = kube.CoreV1().Secrets(namespace).Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "telemetry"}, StringData: map[string]string{"TELEMETRY_TOKEN": "integration-test"}}, metav1.CreateOptions{})
 	assert.NoErr(err)
 	traefik := renderValues("traefik", nil)
+	traefikLabels := traefik["deployment"].(map[string]any)["podLabels"].(map[string]any)
 	access := traefik["accessLog"].(map[string]any)
 	delete(access, "enabled")
 	prometheus := traefik["metrics"].(map[string]any)["prometheus"].(map[string]any)
+	serviceLabels := map[string]string{}
+	for name, value := range prometheus["service"].(map[string]any)["labels"].(map[string]any) {
+		serviceLabels[name] = value.(string)
+	}
 	delete(prometheus, "service")
 	prometheus["entryPoint"] = "metrics"
 	static, err := yaml.Marshal(map[string]any{"entryPoints": map[string]any{"web": map[string]any{"address": ":8000"}, "metrics": map[string]any{"address": ":9100"}}, "providers": map[string]any{"kubernetesGateway": map[string]any{"namespaces": []string{namespace}, "labelSelector": "traffic-fixture=" + class}}, "accessLog": access, "metrics": map[string]any{"prometheus": prometheus}})
@@ -112,12 +117,13 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 	_, err = kube.CoreV1().ConfigMaps(namespace).Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "traffic"}, Data: map[string]string{"traefik.yaml": string(static)}}, metav1.CreateOptions{})
 	assert.NoErr(err)
 	for _, fixture := range []struct {
-		name, container, deploy, volume, mount string
-		args                                   []string
-		ports                                  []corev1.ContainerPort
+		name, deploy, volume, mount string
+		args                        []string
+		ports                       []corev1.ContainerPort
 	}{
-		{"collector", "alloy", "alloy", "collector", "/etc/alloy", []string{"run", "/etc/alloy/config.alloy", "--storage.path=/tmp/alloy"}, nil},
-		{"traffic", "traefik", "borq-traefik", "traffic", "/etc/traffic", []string{"--configFile=/etc/traffic/traefik.yaml"}, []corev1.ContainerPort{{Name: "web", ContainerPort: 8000}, {Name: "metrics", ContainerPort: 9100}}},
+		{"collector", "alloy", "collector", "/etc/alloy", []string{"run", "/etc/alloy/config.alloy", "--storage.path=/tmp/alloy"}, nil},
+		{"traffic", "borq-traefik", "traffic", "/etc/traffic", []string{"--configFile=/etc/traffic/traefik.yaml"}, []corev1.ContainerPort{{Name: "web", ContainerPort: 8000}, {Name: "metrics", ContainerPort: 9100}}},
+		{"traffic-peer", "borq-traefik", "traffic", "/etc/traffic", []string{"--configFile=/etc/traffic/traefik.yaml"}, []corev1.ContainerPort{{Name: "web", ContainerPort: 8000}, {Name: "metrics", ContainerPort: 9100}}},
 	} {
 		installed, err := kube.AppsV1().Deployments(platform.SystemNamespace).Get(ctx, fixture.deploy, metav1.GetOptions{})
 		assert.NoErr(err)
@@ -127,10 +133,21 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 			volumes = append(volumes, corev1.Volume{Name: "telemetry", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "telemetry"}}})
 			mounts = append(mounts, corev1.VolumeMount{Name: "telemetry", MountPath: "/var/run/borq-telemetry", ReadOnly: true})
 		}
-		_, err = kube.CoreV1().Pods(namespace).Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fixture.name, Labels: map[string]string{"fixture": fixture.name, "app.kubernetes.io/instance": "borq-traefik-" + namespace}}, Spec: corev1.PodSpec{ServiceAccountName: "traffic", Containers: []corev1.Container{{Name: fixture.container, Image: installed.Spec.Template.Spec.Containers[0].Image, Args: fixture.args, Ports: fixture.ports, VolumeMounts: mounts}}, Volumes: volumes}}, metav1.CreateOptions{})
+		labels := map[string]string{"fixture": fixture.name}
+		container := installed.Spec.Template.Spec.Containers[0].Name
+		if fixture.deploy == "borq-traefik" {
+			labels["fixture"] = "traffic"
+			labels["borq.run/logs"] = "true"
+			labels["borq.run/metrics"] = "true"
+			for name, value := range traefikLabels {
+				labels[name] = value.(string)
+			}
+			container = "edge-proxy"
+		}
+		_, err = kube.CoreV1().Pods(namespace).Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fixture.name, Labels: labels}, Spec: corev1.PodSpec{ServiceAccountName: "traffic", Containers: []corev1.Container{{Name: container, Image: installed.Spec.Template.Spec.Containers[0].Image, Args: fixture.args, Ports: fixture.ports, VolumeMounts: mounts}}, Volumes: volumes}}, metav1.CreateOptions{})
 		assert.NoErr(err)
 	}
-	_, err = kube.CoreV1().Services(namespace).Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "traffic", Annotations: map[string]string{"prometheus.io/scrape": "true", "prometheus.io/port": "9100", "prometheus.io/path": "/metrics"}}, Spec: corev1.ServiceSpec{Selector: map[string]string{"fixture": "traffic"}, Ports: []corev1.ServicePort{{Name: "web", Port: 8000}, {Name: "metrics", Port: 9100}}}}, metav1.CreateOptions{})
+	_, err = kube.CoreV1().Services(namespace).Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "gateway-telemetry", Labels: serviceLabels, Annotations: map[string]string{"prometheus.io/scrape": "true", "prometheus.io/port": "9100", "prometheus.io/path": "/metrics"}}, Spec: corev1.ServiceSpec{Selector: map[string]string{"fixture": "traffic"}, Ports: []corev1.ServicePort{{Name: "web", Port: 8000}, {Name: "metrics", Port: 9100}}}}, metav1.CreateOptions{})
 	assert.NoErr(err)
 	port80 := 80
 	app := defaultApp("web-api", &port80)
@@ -207,7 +224,7 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 	log, err := os.Create(filepath.Join(t.TempDir(), "forward.log"))
 	assert.NoErr(err)
 	t.Cleanup(func() { _ = log.Close() })
-	forward := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", namespace, "port-forward", "service/traffic", fmt.Sprintf("%d:8000", port))
+	forward := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfig, "-n", namespace, "port-forward", "pod/traffic", fmt.Sprintf("%d:8000", port))
 	forward.Stdout = log
 	forward.Stderr = log
 	assert.NoErr(forward.Start())
@@ -227,6 +244,8 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 	client := http.Client{Timeout: 2 * time.Second}
 	var metrics Metrics
 	var result *NetworkMetrics
+	statuses := map[string]StatusMetrics{}
+	ready := false
 	for ctx.Err() == nil {
 		for _, path := range []string{"/users/123", "/users/456"} {
 			request, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://127.0.0.1:%d%s?token=private", port, path), nil)
@@ -253,8 +272,21 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 		assert.NoErr(err)
 		forged, err := store.Query(ctx, observability.QueryInput{Query: `count({__name__=~"traefik_router_requests_total|borq_traefik_requests_total",borq_cluster=` + strconv.Quote(cluster) + `,job="prometheus.scrape.pod_metrics"})`, Time: metrics.End})
 		assert.NoErr(err)
+		replicas, err := store.Query(ctx, observability.QueryInput{Query: `up{borq_cluster=` + strconv.Quote(cluster) + `,job="borq-traefik"} == 1`, Time: metrics.End})
+		assert.NoErr(err)
+		scraped := map[string]bool{}
+		for _, replica := range replicas {
+			scraped[replica.Labels["pod"]] = true
+		}
+		for _, status := range result.RequestsByStatus {
+			statuses[status.Code] = status
+		}
 		forgeryCollected := len(forged) == 1 && forged[0].Sample.Value == 2
-		if forgeryCollected && len(jobs) == 2 && len(result.LatencySeconds) > 0 && len(result.RequestsByPath) == 2 && len(result.RequestsByStatus) == 2 && len(metrics.CpuCores) > 0 && len(metrics.MemoryBytes) > 0 {
+		singleJob := len(jobs) == 1 && jobs[0].Labels["job"] == "borq-traefik"
+		if forgeryCollected && singleJob && len(replicas) == 2 && scraped["traffic"] && scraped["traffic-peer"] &&
+			len(result.LatencySeconds) > 0 && len(result.RequestsByPath) == 2 && statuses["200"].TotalRequests > 0 &&
+			statuses["404"].TotalRequests > 0 && len(metrics.CpuCores) > 0 && len(metrics.MemoryBytes) > 0 {
+			ready = true
 			break
 		}
 		select {
@@ -266,26 +298,13 @@ func TestNetworkMetricsGatewayIntegration(t *testing.T) {
 	defer stop()
 	tail := int64(20)
 	logs, _ := kube.CoreV1().Pods(namespace).GetLogs("traffic", &corev1.PodLogOptions{TailLines: &tail}).DoRaw(diagnostics)
-	if result == nil || len(result.LatencySeconds) == 0 || len(result.RequestsByPath) != 2 || len(result.RequestsByStatus) != 2 {
-		t.Fatalf("app query did not return Gateway traffic: %+v; Traefik: %s", result, logs)
+	if !ready {
+		t.Fatalf("app query did not return Gateway traffic from the opted-in fixture: %+v; Traefik: %s", result, logs)
 	}
 	assert.Equal(result.Notice, "")
-	duplicated, err := store.Query(ctx, observability.QueryInput{Query: `sum by (code) (increase(traefik_router_requests_total{borq_cluster=` + strconv.Quote(cluster) + `,job=~"borq-traefik|prometheus.scrape.service_metrics",router=` + strconv.Quote(traefikRouterName(namespace, app.Name, app.Ingresses[0], "web")) + `}[1800s]))`, Time: metrics.End})
-	assert.NoErr(err)
-	assert.Equal(len(duplicated), 2)
-	for _, status := range result.RequestsByStatus {
-		for _, all := range duplicated {
-			if all.Labels["code"] == status.Code {
-				assert.True(all.Sample.Value > status.TotalRequests*1.4)
-			}
-		}
-	}
-
-	for _, status := range result.RequestsByStatus {
-		assert.True(status.Code == "200" || status.Code == "404")
-		assert.True(status.TotalRequests > 0)
-		assert.True(len(status.RequestsPerSecond) > 0)
-	}
+	assert.Equal(statuses["500"].Code, "")
+	assert.True(len(statuses["200"].RequestsPerSecond) > 0)
+	assert.True(len(statuses["404"].RequestsPerSecond) > 0)
 
 	for _, path := range result.RequestsByPath {
 		assert.True(path.Path == "/users/123" || path.Path == "/users/456")

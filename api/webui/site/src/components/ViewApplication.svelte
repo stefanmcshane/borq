@@ -5,6 +5,7 @@
   import UiScope from "./UiScope.svelte";
   import WorkloadLogs from "./WorkloadLogs.svelte";
   import WorkloadMetrics from "./WorkloadMetrics.svelte";
+  import TelemetryQuery from "./TelemetryQuery.svelte";
   import { loadPanel, submitForm } from "../lib/actions";
   import ComponentHost from "./ComponentHost.svelte";
   import { truth, pageUrl, yaml, variant } from "../lib/format";
@@ -295,6 +296,14 @@
       {:else}
         <WorkloadLogs data={data.Monitoring} />
       {/if}
+      {#key JSON.stringify( [data.Organization, data.Space.name, data.Application.name, data.ApplicationSubtab] )}
+        <TelemetryQuery
+          organization={data.Organization}
+          space={data.Space.name}
+          application={data.Application.name}
+          kind={data.ApplicationSubtab === "metrics" ? "metrics" : "logs"}
+        />
+      {/key}
     {:else}
       {#if !truth(data.Application.name)}<div class="install-intro">
           <span class="badge" data-variant="outline">1 · Configure</span><span

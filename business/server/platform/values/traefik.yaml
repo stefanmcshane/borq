@@ -1,6 +1,8 @@
 fullnameOverride: borq-traefik
 deployment:
   replicas: 1
+  podLabels:
+    borq.run/telemetry-role: traefik
 service:
   spec:
     type: NodePort
@@ -28,6 +30,8 @@ metrics:
     addRoutersLabels: true
     service:
       enabled: true
+      labels:
+        borq.run/telemetry-role: traefik
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9100"

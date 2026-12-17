@@ -28,12 +28,28 @@ alloy:
         role = "pod"
       }
 
-      discovery.relabel "pod_logs" {
+      discovery.relabel "pods" {
         targets = discovery.kubernetes.pods.targets
         rule {
-          source_labels = ["__meta_kubernetes_pod_label_borq_run_logs", "__meta_kubernetes_pod_label_borq_run_app_name", "__meta_kubernetes_pod_label_app_kubernetes_io_managed_by"]
-          // Existing Borq apps predate collection flags. Explicit false still opts out.
-          regex = "true;.*;.*|;.+;borq"
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_borq_run_telemetry_role"]
+          regex = "borq-system;traefik"
+          target_label = "__tmp_borq_traefik"
+          replacement = "true"
+        }
+      }
+
+      discovery.relabel "pod_logs" {
+        targets = discovery.relabel.pods.output
+        rule {
+          source_labels = ["__tmp_borq_traefik"]
+          regex = "true"
+          target_label = "borq_traefik"
+          replacement = "true"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_borq_run_logs", "__meta_kubernetes_pod_label_borq_run_app_name", "__meta_kubernetes_pod_label_app_kubernetes_io_managed_by", "__tmp_borq_traefik"]
+          // Only older application pods can omit the explicit logs opt-in.
+          regex = "true;.*;.*;.*|;.+;borq;"
           action = "keep"
         }
         rule {
@@ -94,7 +110,7 @@ alloy:
       loki.process "pod_logs" {
         forward_to = [loki.write.management.receiver]
         stage.match {
-          selector = "{namespace=\"borq-system\",container=\"traefik\"}"
+          selector = "{borq_traefik=\"true\"}"
           stage.json {
             expressions = { access_path = "RequestPath" }
           }
@@ -103,15 +119,58 @@ alloy:
             expression = ".+"
           }
         }
+        stage.label_drop {
+          values = ["borq_traefik"]
+        }
+      }
+
+      discovery.kubernetes "traefik_endpoints" {
+        role = "endpointslice"
+        namespaces {
+          names = ["borq-system"]
+        }
+      }
+
+      discovery.relabel "traefik_endpoints" {
+        targets = discovery.kubernetes.traefik_endpoints.targets
+        rule {
+          source_labels = ["__meta_kubernetes_service_label_borq_run_telemetry_role", "__meta_kubernetes_pod_label_borq_run_telemetry_role", "__meta_kubernetes_endpointslice_address_target_kind", "__meta_kubernetes_endpointslice_port_name"]
+          regex = "traefik;traefik;Pod;metrics"
+          action = "keep"
+        }
       }
 
       discovery.relabel "traefik_access" {
-        targets = discovery.kubernetes.pods.targets
+        targets = discovery.relabel.traefik_endpoints.output
         rule {
-          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_instance", "__meta_kubernetes_pod_container_name"]
-          regex = "borq-system;borq-traefik-borq-system;traefik"
+          source_labels = ["__meta_kubernetes_pod_label_borq_run_logs"]
+          regex = "true"
           action = "keep"
         }
+      }
+
+      discovery.relabel "traefik_metrics" {
+        targets = discovery.relabel.traefik_endpoints.output
+        rule {
+          source_labels = ["__meta_kubernetes_pod_label_borq_run_metrics", "__meta_kubernetes_endpointslice_endpoint_conditions_ready"]
+          regex = "true;true"
+          action = "keep"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label = "namespace"
+        }
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label = "pod"
+        }
+      }
+
+      prometheus.scrape "traefik_metrics" {
+        targets = discovery.relabel.traefik_metrics.output
+        job_name = "borq-traefik"
+        scrape_interval = "30s"
+        forward_to = [prometheus.remote_write.management.receiver]
       }
 
       loki.source.kubernetes "traefik_access" {
@@ -198,7 +257,12 @@ alloy:
 
       // A named metrics port is an explicit endpoint opt-in.
       discovery.relabel "pod_metrics" {
-        targets = discovery.kubernetes.pods.targets
+        targets = discovery.relabel.pods.output
+        rule {
+          source_labels = ["__tmp_borq_traefik"]
+          regex = "true"
+          action = "drop"
+        }
         rule {
           source_labels = ["__meta_kubernetes_pod_container_port_name"]
           regex = "metrics"
@@ -217,13 +281,6 @@ alloy:
           source_labels = ["__meta_kubernetes_pod_name"]
           target_label = "pod"
         }
-        // Reserve this job for the managed controller; app exporters cannot supply it.
-        rule {
-          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_pod_label_app_kubernetes_io_instance", "__meta_kubernetes_pod_container_name"]
-          regex = "borq-system;borq-traefik-borq-system;traefik"
-          target_label = "job"
-          replacement = "borq-traefik"
-        }
       }
 
       prometheus.scrape "pod_metrics" {
@@ -239,6 +296,11 @@ alloy:
 
       discovery.relabel "service_metrics" {
         targets = discovery.kubernetes.services.targets
+        rule {
+          source_labels = ["__meta_kubernetes_namespace", "__meta_kubernetes_service_label_borq_run_telemetry_role"]
+          regex = "borq-system;traefik"
+          action = "drop"
+        }
         rule {
           source_labels = ["__meta_kubernetes_service_annotation_prometheus_io_scrape"]
           regex = "true"

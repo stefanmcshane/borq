@@ -71,10 +71,12 @@ func TestSelectiveTelemetryIntegration(t *testing.T) {
 	_, err = kube.RbacV1().ClusterRoles().Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: namespace}, Rules: []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"pods", "pods/log", "services", "nodes", "events", "namespaces"}, Verbs: []string{"get", "list", "watch"}},
 		{APIGroups: []string{""}, Resources: []string{"nodes/proxy"}, Verbs: []string{"get"}},
+		{APIGroups: []string{"discovery.k8s.io"}, Resources: []string{"endpointslices"}, Verbs: []string{"get", "list", "watch"}},
 	}}, metav1.CreateOptions{})
 	assert.NoErr(err)
 	_, err = kube.RbacV1().ClusterRoleBindings().Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: namespace}, RoleRef: rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: namespace}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "collector", Namespace: namespace}}}, metav1.CreateOptions{})
 	assert.NoErr(err)
+	started := time.Now()
 	for _, name := range []string{"selected", "annotated", "unselected"} {
 		labels := map[string]string{"fixture": name}
 		portName := "http"
@@ -100,7 +102,7 @@ func TestSelectiveTelemetryIntegration(t *testing.T) {
 	// An actual request predating collector startup must not become current traffic on replay.
 	for {
 		_, _ = kube.CoreV1().RESTClient().Get().RequestURI("/api/v1/namespaces/" + namespace + "/services/http:traffic:8000/proxy/before-collector").DoRaw(ctx)
-		logs, _ := kube.CoreV1().Pods(namespace).GetLogs("traffic", &corev1.PodLogOptions{Container: "traefik"}).DoRaw(ctx)
+		logs, _ := kube.CoreV1().Pods(namespace).GetLogs("traffic", &corev1.PodLogOptions{Container: borqTraefikName}).DoRaw(ctx)
 		if strings.Contains(string(logs), `"RequestPath":"/before-collector"`) {
 			break
 		}
@@ -127,13 +129,16 @@ func TestSelectiveTelemetryIntegration(t *testing.T) {
 	}
 	nodeSelector := `{borq_cluster=` + strconv.Quote(cluster) + `,job="borq-cadvisor",id="/"}`
 	selector := `{borq_cluster=` + strconv.Quote(cluster) + `,namespace=` + strconv.Quote(namespace) + `}`
-	started := time.Now().Add(-time.Minute)
 	ready := false
 	pending := []string{}
 	for ctx.Err() == nil {
 		pending = nil
 		for _, path := range []string{"users/123", "users/456"} {
 			_, _ = kube.CoreV1().RESTClient().Get().RequestURI("/api/v1/namespaces/" + namespace + "/services/http:traffic:8000/proxy/" + path + "?token=private-path-token").DoRaw(ctx)
+		}
+		for _, role := range []string{"logs-only", "metrics-only"} {
+			request := "/api/v1/namespaces/" + namespace + "/pods/traffic-" + role + ":8000/proxy/" + role
+			_, _ = kube.CoreV1().RESTClient().Get().RequestURI(request).DoRaw(ctx)
 		}
 		end := time.Now()
 		metricsReady := true
@@ -146,15 +151,16 @@ func TestSelectiveTelemetryIntegration(t *testing.T) {
 		}
 		trafficSelector := `{borq_cluster=` + strconv.Quote(cluster) + `,router="traffic@file"}`
 		paths, err := store.Query(ctx, observability.QueryInput{Query: "sum by (path) (rate(borq_traefik_requests_total" + trafficSelector + "[2m]))", Time: end})
-		if err != nil || len(paths) != 2 {
+		if err != nil || len(paths) != 3 {
 			metricsReady = false
 			pending = append(pending, "URL path rates")
 		}
 		for _, path := range paths {
-			assert.True(path.Labels["path"] == "/users/123" || path.Labels["path"] == "/users/456")
+			assert.True(path.Labels["path"] == "/users/123" || path.Labels["path"] == "/users/456" || path.Labels["path"] == "/logs-only")
 			assert.True(path.Sample.Value > 0)
 		}
-		latency, err := store.Query(ctx, observability.QueryInput{Query: "sum(rate(traefik_router_request_duration_seconds_sum" + trafficSelector + "[2m])) / sum(rate(traefik_router_request_duration_seconds_count" + trafficSelector + "[2m]))", Time: end})
+		nativeSelector := strings.TrimSuffix(trafficSelector, "}") + `,job="borq-traefik"}`
+		latency, err := store.Query(ctx, observability.QueryInput{Query: "sum(rate(traefik_router_request_duration_seconds_sum" + nativeSelector + "[2m])) / sum(rate(traefik_router_request_duration_seconds_count" + nativeSelector + "[2m]))", Time: end})
 		if err != nil || len(latency) != 1 {
 			metricsReady = false
 			pending = append(pending, "Traefik latency")
@@ -209,13 +215,34 @@ func TestSelectiveTelemetryIntegration(t *testing.T) {
 	samples, err := store.QueryRange(ctx, observability.RangeInput{Query: `sum(container_memory_working_set_bytes{borq_cluster=` + strconv.Quote(cluster) + `,namespace=` + strconv.Quote(namespace) + `,borq_addon="fixture",borq_space="test-space"})`, Start: started, End: time.Now(), Step: 15 * time.Second})
 	assert.NoErr(err)
 	assert.True(len(samples) > 0)
-	logs, err = store.Logs(ctx, observability.LogsInput{Query: `{borq_cluster=` + strconv.Quote(cluster) + `,namespace=` + strconv.Quote(namespace) + `,pod="traffic"} |= "RequestPath"`, Start: started, End: time.Now(), Limit: 10})
+	scope := strings.TrimSuffix(selector, "}")
+	scrapes, err := store.Query(ctx, observability.QueryInput{
+		Query: `up` + scope + `,pod=~"traffic.*"} or up` + scope + `,service="traffic-scrape"}`,
+		Time:  time.Now(),
+	})
+	assert.NoErr(err)
+	assert.Equal(len(scrapes), 2)
+	scraped := map[string]bool{}
+	for _, scrape := range scrapes {
+		assert.Equal(scrape.Labels["job"], "borq-traefik")
+		assert.Equal(scrape.Sample.Value, 1.0)
+		scraped[scrape.Labels["pod"]] = true
+	}
+	assert.True(scraped["traffic"] && scraped["traffic-metrics-only"])
+	logs, err = store.Logs(ctx, observability.LogsInput{Query: scope + `,pod=~"traffic.*"} |= "RequestPath"`, Start: started, End: time.Now(), Limit: 10})
 	assert.NoErr(err)
 	assert.Equal(len(logs), 0)
-	trafficLogs, err := kube.CoreV1().Pods(namespace).GetLogs("traffic", &corev1.PodLogOptions{Container: "traefik"}).DoRaw(ctx)
+	trafficLogs, err := kube.CoreV1().Pods(namespace).GetLogs("traffic", &corev1.PodLogOptions{Container: borqTraefikName}).DoRaw(ctx)
 	assert.NoErr(err)
 	assert.True(strings.Contains(string(trafficLogs), `"RequestPath":"/users/123"`))
 	assert.True(!strings.Contains(string(trafficLogs), "private-path-token"))
+	optedOutLogs, err := kube.CoreV1().Pods(namespace).GetLogs("traffic-metrics-only", &corev1.PodLogOptions{Container: borqTraefikName}).DoRaw(ctx)
+	assert.NoErr(err)
+	assert.True(strings.Contains(string(optedOutLogs), `"RequestPath":"/metrics-only"`))
+	assert.True(strings.Contains(string(optedOutLogs), "Traefik version"))
+	logs, err = store.Logs(ctx, observability.LogsInput{Query: scope + `,pod="traffic-metrics-only"}`, Start: started, End: time.Now(), Limit: 10})
+	assert.NoErr(err)
+	assert.Equal(len(logs), 0)
 	paths, err := store.Query(ctx, observability.QueryInput{Query: `borq_traefik_requests_total{borq_cluster=` + strconv.Quote(cluster) + `,router="traffic@file",path="/before-collector"}`, Time: time.Now()})
 	assert.NoErr(err)
 	assert.Equal(len(paths), 0)
@@ -233,20 +260,66 @@ func createTrafficTelemetryFixture(t *testing.T, ctx context.Context, kube *kube
 	access := values["accessLog"].(map[string]any)
 	delete(access, "enabled")
 	prometheus := values["metrics"].(map[string]any)["prometheus"].(map[string]any)
+	metricsService := prometheus["service"].(map[string]any)
 	delete(prometheus, "service")
 	prometheus["entryPoint"] = "metrics"
 	configuration, err := yaml.Marshal(map[string]any{
 		"entryPoints": map[string]any{"web": map[string]any{"address": ":8000"}, "metrics": map[string]any{"address": ":9100"}},
 		"providers":   map[string]any{"file": map[string]any{"filename": "/etc/traffic/routes.yaml"}},
 		"accessLog":   access, "metrics": map[string]any{"prometheus": prometheus},
+		"log": map[string]any{"level": "INFO"},
 	})
 	assert.NoErr(err)
 	routes := "http:\n  routers:\n    traffic:\n      rule: PathPrefix(`/`)\n      entryPoints: [web]\n      service: backend\n  services:\n    backend:\n      loadBalancer:\n        servers:\n          - url: http://annotated." + namespace + ".svc:80\n"
 	_, err = kube.CoreV1().ConfigMaps(namespace).Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "traffic"}, Data: map[string]string{"traefik.yaml": string(configuration), "routes.yaml": routes}}, metav1.CreateOptions{})
 	assert.NoErr(err)
-	labels := map[string]string{"fixture": "traffic", "app.kubernetes.io/instance": "borq-traefik-" + namespace, "borq.run/logs": "true"}
-	_, err = kube.CoreV1().Pods(namespace).Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "traffic", Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "traefik", Image: installed.Spec.Template.Spec.Containers[0].Image, Args: []string{"--configFile=/etc/traffic/traefik.yaml"}, Ports: []corev1.ContainerPort{{Name: "web", ContainerPort: 8000}, {Name: "metrics", ContainerPort: 9100}}, VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/traffic"}}}}, Volumes: []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "traffic"}}}}}}}, metav1.CreateOptions{})
+	serviceLabels := map[string]string{}
+	for name, value := range metricsService["labels"].(map[string]any) {
+		serviceLabels[name] = value.(string)
+	}
+	annotations := map[string]string{}
+	for name, value := range metricsService["annotations"].(map[string]any) {
+		annotations[name] = value.(string)
+	}
+	for _, replica := range []struct {
+		name, logs, metrics string
+	}{
+		{"traffic", "true", "true"},
+		{"traffic-logs-only", "true", "false"},
+		{"traffic-metrics-only", "", "true"},
+	} {
+		labels := map[string]string{"fixture": "traffic", "fixture-replica": replica.name, "borq.run/metrics": replica.metrics}
+		if replica.logs != "" {
+			labels["borq.run/logs"] = replica.logs
+		} else {
+			labels["borq.run/app-name"] = "legacy-fixture"
+			labels["app.kubernetes.io/managed-by"] = "borq"
+		}
+		for name, value := range values["deployment"].(map[string]any)["podLabels"].(map[string]any) {
+			labels[name] = value.(string)
+		}
+		_, err = kube.CoreV1().Pods(namespace).Create(ctx, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: replica.name, Labels: labels},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: borqTraefikName, Image: installed.Spec.Template.Spec.Containers[0].Image,
+					Args:         []string{"--configFile=/etc/traffic/traefik.yaml"},
+					Ports:        []corev1.ContainerPort{{Name: "web", ContainerPort: 8000}, {Name: "metrics", ContainerPort: 9100}},
+					VolumeMounts: []corev1.VolumeMount{{Name: "config", MountPath: "/etc/traffic"}},
+				}},
+				Volumes: []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "traffic"}}}}},
+			},
+		}, metav1.CreateOptions{})
+		assert.NoErr(err)
+	}
+	_, err = kube.CoreV1().Services(namespace).Create(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "traffic"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"fixture-replica": "traffic"}, Ports: []corev1.ServicePort{{Name: "web", Port: 8000}}},
+	}, metav1.CreateOptions{})
 	assert.NoErr(err)
-	_, err = kube.CoreV1().Services(namespace).Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "traffic"}, Spec: corev1.ServiceSpec{Selector: map[string]string{"fixture": "traffic"}, Ports: []corev1.ServicePort{{Name: "web", Port: 8000}}}}, metav1.CreateOptions{})
+	_, err = kube.CoreV1().Services(namespace).Create(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "traffic-scrape", Labels: serviceLabels, Annotations: annotations},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"fixture": "traffic"}, Ports: []corev1.ServicePort{{Name: "metrics", Port: 9100}}},
+	}, metav1.CreateOptions{})
 	assert.NoErr(err)
 }

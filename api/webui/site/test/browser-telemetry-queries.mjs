@@ -112,6 +112,9 @@ export async function verifyTelemetryQueries({ page }) {
       .getByRole("link", { name: "Metrics", exact: true })
       .click();
     await console.getByText("Advanced PromQL query", { exact: true }).click();
+    await page
+      .getByRole("heading", { name: "Resource usage", exact: true })
+      .waitFor();
     await console
       .getByLabel("PromQL expression", { exact: true })
       .fill("vector(42)");
