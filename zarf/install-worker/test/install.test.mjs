@@ -29,12 +29,16 @@ async function installer(t, {
   return { response, requests };
 }
 
-test("the default installer pins GitHub's latest stable release", async (t) => {
-  const { response, requests } = await installer(t);
-  assert.equal(response.status, 200);
-  assert.deepEqual(requests, ["https://api.github.com/repos/stefanmcshane/borq/releases/latest"]);
-  assert.match(response.headers.get("content-type"), /^text\/x-shellscript/);
-  assert.match(await response.text(), /tag='v0\.2\.1'/);
+test("the default and explicit latest installers pin GitHub's latest stable release", async (t) => {
+  for (const path of ["/", "/?version=latest", "/install.sh?version=latest"]) {
+    await t.test(path, async (t) => {
+      const { response, requests } = await installer(t, { path });
+      assert.equal(response.status, 200);
+      assert.deepEqual(requests, ["https://api.github.com/repos/stefanmcshane/borq/releases/latest"]);
+      assert.match(response.headers.get("content-type"), /^text\/x-shellscript/);
+      assert.match(await response.text(), /tag='v0\.2\.1'/);
+    });
+  }
 });
 
 test("an explicit version selects that exact prerelease on either installer route", async (t) => {
@@ -51,7 +55,7 @@ test("an explicit version selects that exact prerelease on either installer rout
 });
 
 test("invalid or duplicate versions never reach GitHub or enter a shell script", async (t) => {
-  for (const query of ["version=", "version=latest", "version=v1.0.0&version=v2.0.0", "version=" + encodeURIComponent("v1.0.0'; touch /tmp/injected; #")]) {
+  for (const query of ["version=", "version=latest&version=v1.0.0", "version=v1.0.0&version=v2.0.0", "version=" + encodeURIComponent("v1.0.0'; touch /tmp/injected; #")]) {
     await t.test(query, async (t) => {
       const { response, requests } = await installer(t, { path: `/install.sh?${query}` });
       assert.equal(response.status, 400);
